@@ -80,11 +80,23 @@
         "named": true
       },
       {
+        "type": "layout_expression",
+        "named": true
+      },
+      {
         "type": "let_declaration",
         "named": true
       },
       {
         "type": "loop_expression",
+        "named": true
+      },
+      {
+        "type": "null_literal",
+        "named": true
+      },
+      {
+        "type": "offsetof_expression",
         "named": true
       },
       {
@@ -1276,6 +1288,26 @@
     }
   },
   {
+    "type": "layout_expression",
+    "named": true,
+    "fields": {
+      "operand": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "_expression",
+            "named": true
+          },
+          {
+            "type": "_type",
+            "named": true
+          }
+        ]
+      }
+    }
+  },
+  {
     "type": "let_declaration",
     "named": true,
     "fields": {
@@ -1361,6 +1393,32 @@
           },
           {
             "type": "scoped_identifier",
+            "named": true
+          }
+        ]
+      }
+    }
+  },
+  {
+    "type": "offsetof_expression",
+    "named": true,
+    "fields": {
+      "field": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "field_identifier",
+            "named": true
+          }
+        ]
+      },
+      "type": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "_type",
             "named": true
           }
         ]
@@ -2052,6 +2110,10 @@
     "named": false
   },
   {
+    "type": "alignof",
+    "named": false
+  },
+  {
     "type": "as",
     "named": false
   },
@@ -2083,6 +2145,10 @@
   {
     "type": "continue_expression",
     "named": true
+  },
+  {
+    "type": "countof",
+    "named": false
   },
   {
     "type": "default",
@@ -2173,6 +2239,14 @@
     "named": false
   },
   {
+    "type": "null_literal",
+    "named": true
+  },
+  {
+    "type": "offsetof",
+    "named": false
+  },
+  {
     "type": "pub",
     "named": false
   },
@@ -2194,6 +2268,10 @@
   },
   {
     "type": "s8",
+    "named": false
+  },
+  {
+    "type": "sizeof",
     "named": false
   },
   {

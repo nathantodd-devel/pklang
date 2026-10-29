@@ -4,7 +4,7 @@
 use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Command, Stdio};
 
-use minlang::lsp::analysis::{Analysis, CompletionKind, SymbolKind, TokenClass, analyze};
+use minlang::lsp::analysis::{Analysis, CompletionKind, Severity, SymbolKind, TokenClass, analyze};
 use serde_json::{Value, json};
 
 const SOURCE: &str = "import std::io::printf;
@@ -238,6 +238,7 @@ fn hover() {
             code("extern \"C\" fn std::io::printf(format: u8[?], ...) -> s32")
                 + "\n\nPrints formatted text to standard output.\n\n\
                    *@arg* `format` a format string like \"%d\\n\"\n\n\
+                   *@CFormat* `format`\n\n\
                    *@returns* the number of bytes written, or a negative number on error"
         )
     );
@@ -549,5 +550,53 @@ fn namespaces_in_the_outline() {
     assert_eq!(
         class_at(&analysis, name).map(|c| c.0),
         Some(TokenClass::Function)
+    );
+}
+
+#[test]
+fn format_strings_are_checked_against_their_arguments() {
+    let source = "import std::io::{printf, dprintf};
+fn f(big: u64, size: usize, name: u8[?]) {
+    printf(\"%d %s\\n\", big, name);
+    dprintf(1, \"%zu %d\\n\", size);
+    printf(\"%s\\n\", name, 3);
+    printf(\"%llu %zu %s\\n\", big, size, name);
+}
+";
+    let analysis = analyze(source, None);
+    let problems: Vec<_> = analysis
+        .problems
+        .iter()
+        .map(|problem| {
+            let text: String = source
+                .lines()
+                .nth(problem.line)
+                .unwrap()
+                .chars()
+                .skip(problem.column)
+                .take(problem.length)
+                .collect();
+            (text, problem.severity, problem.message.as_str())
+        })
+        .collect();
+    assert_eq!(
+        problems,
+        [
+            (
+                "%d".to_owned(),
+                Severity::Warning,
+                "'%d' expects a 32-bit integer (s32 or u32; narrower ones are promoted), but argument 1 is 'u64'; use '%llu'"
+            ),
+            (
+                "%d".to_owned(),
+                Severity::Warning,
+                "'%d' has no argument to format"
+            ),
+            (
+                "3".to_owned(),
+                Severity::Warning,
+                "This argument isn't used by the format string"
+            ),
+        ]
     );
 }

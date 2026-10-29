@@ -73,11 +73,23 @@ fn walk_expression<'a>(expression: &'a Expression, visit: &mut impl FnMut(Node<'
         | ExpressionKind::IntegerLiteralExpression { .. }
         | ExpressionKind::FloatLiteralExpression { .. }
         | ExpressionKind::BooleanLiteralExpression { .. }
+        | ExpressionKind::NullLiteralExpression
         | ExpressionKind::IdentifierExpression { .. }
         | ExpressionKind::AtExpression
         | ExpressionKind::BreakExpression
         | ExpressionKind::ContinueExpression => {}
-        ExpressionKind::TypeExpression { typeinfo } => walk_type(typeinfo, visit),
+        ExpressionKind::TypeExpression { typeinfo }
+        | ExpressionKind::OffsetOfExpression { typeinfo, .. } => walk_type(typeinfo, visit),
+        ExpressionKind::LayoutExpression {
+            typeinfo, value, ..
+        } => {
+            if let Some(typeinfo) = typeinfo {
+                walk_type(typeinfo, visit);
+            }
+            if let Some(value) = value {
+                walk_expression(value, visit);
+            }
+        }
         ExpressionKind::FunctionDeclarationExpression {
             params,
             return_type,

@@ -720,6 +720,10 @@ impl Parser {
                 self.position += 1;
                 ExpressionKind::BooleanLiteralExpression { value }
             }
+            TokenKind::NullLiteral => {
+                self.position += 1;
+                ExpressionKind::NullLiteralExpression
+            }
             TokenKind::Punctuation {
                 symbol: Punctuation::At,
             } => {
@@ -763,6 +767,17 @@ impl Parser {
                         body: self.parse_block()?,
                     },
                     Keyword::Return => self.parse_return()?,
+                    Keyword::SizeOf => self.parse_layout(LayoutQuery::SizeOf)?,
+                    Keyword::AlignOf => self.parse_layout(LayoutQuery::AlignOf)?,
+                    Keyword::CountOf => self.parse_layout(LayoutQuery::CountOf)?,
+                    Keyword::OffsetOf => {
+                        self.expect(Punctuation::LParen)?;
+                        let typeinfo = self.parse_type(false)?;
+                        self.expect(Punctuation::Comma)?;
+                        let field = self.expect_identifier()?;
+                        self.expect(Punctuation::RParen)?;
+                        ExpressionKind::OffsetOfExpression { typeinfo, field }
+                    }
                     Keyword::Yield => ExpressionKind::YieldExpression {
                         value: Box::new(self.parse_expression()?),
                     },
@@ -843,6 +858,40 @@ impl Parser {
             doc: None,
             path,
             items: body,
+        })
+    }
+
+    /// `(T)` or `(value)` after `sizeof`, `alignof` or `countof`, keeping
+    /// each reading that parses up to the `)`.
+    fn parse_layout(&mut self, query: LayoutQuery) -> ParseResult<ExpressionKind> {
+        self.expect(Punctuation::LParen)?;
+        let start = self.position;
+        let errors = self.errors.len();
+
+        let typeinfo = self
+            .parse_type(false)
+            .ok()
+            .filter(|_| self.check(Punctuation::RParen));
+        let type_end = self.position;
+        self.position = start;
+        self.errors.truncate(errors);
+
+        let value = match self.with_struct_literals(true, Self::parse_expression) {
+            Ok(value) if self.check(Punctuation::RParen) => Some(Box::new(value)),
+            Ok(_) if typeinfo.is_none() => return Err(self.unexpected("')'")),
+            Err(error) if typeinfo.is_none() => return Err(error),
+            _ => None,
+        };
+        if value.is_none() {
+            self.position = type_end;
+            self.errors.truncate(errors);
+        }
+        self.expect(Punctuation::RParen)?;
+
+        Ok(ExpressionKind::LayoutExpression {
+            query,
+            typeinfo,
+            value,
         })
     }
 

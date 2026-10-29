@@ -3,12 +3,13 @@
 
 use num_bigint::{BigInt, BigUint};
 
+use super::layout;
 use super::{EnumLayout, Lowerer, array_initializer, int_bits, wrap_int};
-use crate::checker::{IntType, Resolution, Type};
+use crate::checker::{IntType, PointerArithmetic, Resolution, Type};
 use crate::codegen::ir::{
     BinaryOp, CastOp, FloatPredicate, Instruction, IntPredicate, IrType, Typed, Value,
 };
-use crate::parser::{BinaryOperator, Expression, ExpressionKind, UnaryOperator};
+use crate::parser::{BinaryOperator, Expression, ExpressionKind, LayoutQuery, UnaryOperator};
 
 /// `ty`, with an untyped literal type replaced by the type it takes: `hint`
 /// if that's a compatible number type, otherwise `s32` or `f64`.
@@ -148,6 +149,10 @@ impl<'a> Lowerer<'a> {
                 Some(Typed::new(self.ir_type(&ty), Value::Float(*value)))
             }
             ExpressionKind::BooleanLiteralExpression { value } => Some(Typed::bool(*value)),
+            ExpressionKind::NullLiteralExpression => Some(Typed::new(IrType::Ptr, Value::Null)),
+            ExpressionKind::LayoutExpression { .. } | ExpressionKind::OffsetOfExpression { .. } => {
+                Some(Typed::int(IrType::I64, self.layout_value(e)))
+            }
             ExpressionKind::IdentifierExpression { .. } => {
                 match self.program.resolutions.get(&e.id) {
                     Some(&Resolution::Variant { enum_id, index }) => {
@@ -460,6 +465,14 @@ impl<'a> Lowerer<'a> {
 
         let result = match operator {
             None => self.expr_as(value, &target_type),
+            // `p += n` and `p -= n`
+            Some(operator) if self.program.pointer_arithmetic.contains_key(&e.id) => {
+                let old = self.load(IrType::Ptr, &ptr);
+                let index_type = self.natural(value, None);
+                let index = self.expr_as(value, &index_type);
+                let subtract = operator == BinaryOperator::Sub;
+                self.offset_pointer(old, &target_type, index, &index_type, subtract)
+            }
             Some(operator) => {
                 let ir_type = self.ir_type(&target_type);
                 let old = self.load(ir_type, &ptr);
@@ -487,6 +500,13 @@ impl<'a> Lowerer<'a> {
         let ptr = self.place(target);
         let ir_type = self.ir_type(&ty);
         let old = self.load(ir_type.clone(), &ptr);
+        if ty.element().is_some() {
+            let one = Typed::int(IrType::I64, 1);
+            let next =
+                self.offset_pointer(old, &ty, one, &Type::Int(IntType::new(true, 64)), decrement);
+            self.store(next, &ptr);
+            return;
+        }
         let result = self.temp();
         self.push(Instruction::Binary {
             result: result.clone(),
@@ -537,6 +557,9 @@ impl<'a> Lowerer<'a> {
 
         if matches!(operator, B::LogicalAnd | B::LogicalOr) {
             return self.short_circuit(operator == B::LogicalAnd, left, right);
+        }
+        if let Some(&arithmetic) = self.program.pointer_arithmetic.get(&e.id) {
+            return self.pointer_arithmetic(arithmetic, operator, left, right);
         }
 
         let comparison = matches!(operator, B::Eq | B::Neq | B::Lt | B::Gt | B::Le | B::Ge);
@@ -774,6 +797,141 @@ impl<'a> Lowerer<'a> {
         }
     }
 
+    /// `p + n`, `n + p`, `p - n` or `p - q`, stepping by elements.
+    fn pointer_arithmetic(
+        &mut self,
+        arithmetic: PointerArithmetic,
+        operator: BinaryOperator,
+        left: &'a Expression,
+        right: &'a Expression,
+    ) -> Typed {
+        let left_type = self.natural(left, None);
+        let right_type = self.natural(right, None);
+        match arithmetic {
+            PointerArithmetic::Offset => {
+                let (pointer, pointer_type, index, index_type) = if left_type.element().is_some() {
+                    (left, left_type, right, right_type)
+                } else {
+                    (right, right_type, left, left_type)
+                };
+                let base = self.expr_as(pointer, &pointer_type);
+                let index = self.expr_as(index, &index_type);
+                let subtract = operator == BinaryOperator::Sub;
+                self.offset_pointer(base, &pointer_type, index, &index_type, subtract)
+            }
+            PointerArithmetic::Difference => {
+                let element = left_type.element().unwrap_or(Type::Unknown);
+                let left = self.expr_as(left, &left_type);
+                let right = self.expr_as(right, &right_type);
+                let left = self.cast(CastOp::PtrToInt, left, IrType::I64);
+                let right = self.cast(CastOp::PtrToInt, right, IrType::I64);
+                let bytes = self.temp();
+                self.push(Instruction::Binary {
+                    result: bytes.clone(),
+                    op: BinaryOp::Sub,
+                    ty: IrType::I64,
+                    lhs: left.value,
+                    rhs: right.value,
+                });
+                let (size, _) = layout::size_align(&self.ir_type(&element), &self.named);
+                if size <= 1 {
+                    return Typed::new(IrType::I64, Value::Local(bytes));
+                }
+                let elements = self.temp();
+                self.push(Instruction::Binary {
+                    result: elements.clone(),
+                    op: BinaryOp::SDiv,
+                    ty: IrType::I64,
+                    lhs: Value::Local(bytes),
+                    rhs: Value::Int(i128::from(size)),
+                });
+                Typed::new(IrType::I64, Value::Local(elements))
+            }
+        }
+    }
+
+    /// `pointer` (of type `pointer_type`) moved `index` elements on, or back
+    /// if `subtract`.
+    fn offset_pointer(
+        &mut self,
+        pointer: Typed,
+        pointer_type: &Type,
+        index: Typed,
+        index_type: &Type,
+        subtract: bool,
+    ) -> Typed {
+        let element = pointer_type.element().unwrap_or(Type::Unknown);
+        let mut index = match index_type {
+            Type::Int(int) => self.resize_int(index, *int, 64),
+            _ => index,
+        };
+        if subtract {
+            let negated = self.temp();
+            self.push(Instruction::Binary {
+                result: negated.clone(),
+                op: BinaryOp::Sub,
+                ty: IrType::I64,
+                lhs: Value::Int(0),
+                rhs: index.value,
+            });
+            index = Typed::new(IrType::I64, Value::Local(negated));
+        }
+        let result = self.temp();
+        let base = self.ir_type(&element);
+        self.push(Instruction::GetElementPtr {
+            result: result.clone(),
+            base,
+            ptr: pointer.value,
+            indices: vec![index],
+        });
+        Typed::new(IrType::Ptr, Value::Local(result))
+    }
+
+    /// The value of a `sizeof`, `alignof`, `countof` or `offsetof`, measured
+    /// with the same layout as the generated code.
+    fn layout_value(&self, e: &Expression) -> i128 {
+        let Some(ty) = self.program.layouts.get(&e.id) else {
+            return 0;
+        };
+        let value = match &e.kind {
+            ExpressionKind::LayoutExpression {
+                query: LayoutQuery::CountOf,
+                ..
+            } => match ty {
+                Type::Array {
+                    size: Some(size), ..
+                } => *size,
+                _ => 0,
+            },
+            ExpressionKind::LayoutExpression { query, .. } => {
+                let (size, align) = layout::size_align(&self.ir_type(ty), &self.named);
+                if *query == LayoutQuery::SizeOf {
+                    size
+                } else {
+                    align
+                }
+            }
+            ExpressionKind::OffsetOfExpression { field, .. } => {
+                let Type::Struct(id) = ty else {
+                    return 0;
+                };
+                let definition = &self.program.structs[*id];
+                let Some(index) = definition.fields.iter().position(|(name, _)| name == field)
+                else {
+                    return 0;
+                };
+                let fields: Vec<_> = definition
+                    .fields
+                    .iter()
+                    .map(|(_, ty)| self.ir_type(ty))
+                    .collect();
+                layout::field_offset(&fields, index, &self.named)
+            }
+            _ => 0,
+        };
+        i128::from(value)
+    }
+
     // -------------------------------------------------------------------------
     // Calls
     // -------------------------------------------------------------------------
@@ -878,6 +1036,10 @@ impl<'a> Lowerer<'a> {
             ExpressionKind::FloatLiteralExpression { value, .. } => Some(Value::Float(*value)),
             ExpressionKind::BooleanLiteralExpression { value } => {
                 Some(Value::Int(i128::from(*value)))
+            }
+            ExpressionKind::NullLiteralExpression => Some(Value::Null),
+            ExpressionKind::LayoutExpression { .. } | ExpressionKind::OffsetOfExpression { .. } => {
+                Some(Value::Int(self.layout_value(e)))
             }
             ExpressionKind::UnaryExpression {
                 operator: UnaryOperator::Neg,

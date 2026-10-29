@@ -46,6 +46,8 @@ pub enum TokenKind {
     BooleanLiteral {
         value: bool,
     },
+    /// `NULL`, the null pointer.
+    NullLiteral,
     /// `// text` or, with `doc` set, `/// text`. `text` is everything after
     /// the slashes. The parser sets comments aside and attaches doc comments
     /// to the declaration below them.
@@ -65,6 +67,7 @@ impl TokenKind {
             Self::StringLiteral { .. } => TokenType::StringLiteral,
             Self::FloatLiteral { .. } => TokenType::FloatLiteral,
             Self::BooleanLiteral { .. } => TokenType::BooleanLiteral,
+            Self::NullLiteral => TokenType::NullLiteral,
             Self::Comment { .. } => TokenType::Comment,
         }
     }
@@ -88,6 +91,7 @@ pub enum TokenType {
     StringLiteral,
     FloatLiteral,
     BooleanLiteral,
+    NullLiteral,
     Comment,
 }
 
@@ -163,6 +167,10 @@ string_enum!(Keyword {
     Pub = "pub",
     Namespace = "namespace",
     Extern = "extern",
+    SizeOf = "sizeof",
+    AlignOf = "alignof",
+    CountOf = "countof",
+    OffsetOf = "offsetof",
 });
 
 string_enum!(Punctuation {

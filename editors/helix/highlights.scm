@@ -12,6 +12,7 @@
 (integer_literal) @constant.numeric.integer
 (float_literal) @constant.numeric.float
 (boolean_literal) @constant.builtin.boolean
+(null_literal) @constant.builtin
 (at) @variable.builtin
 
 ; Types
@@ -70,7 +71,7 @@
 ["if" "else" "switch" "case" "default"] @keyword.control.conditional
 ["while" "loop" "do" "for" "in" (break_expression) (continue_expression)] @keyword.control.repeat
 ["return" "yield"] @keyword.control.return
-["as" "iter"] @keyword.operator
+["as" "iter" "sizeof" "alignof" "countof" "offsetof"] @keyword.operator
 
 ; Operators and punctuation
 

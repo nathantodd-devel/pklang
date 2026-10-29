@@ -37,6 +37,18 @@ fn sexpr(expression: &Expression) -> String {
         E::IntegerLiteralExpression { value, .. } => value.to_string(),
         E::FloatLiteralExpression { value, .. } => format!("{value:?}"),
         E::BooleanLiteralExpression { value } => value.to_string(),
+        E::NullLiteralExpression => "NULL".to_owned(),
+        E::LayoutExpression {
+            query,
+            typeinfo,
+            value,
+        } => {
+            let typeinfo = typeinfo.as_ref().map_or("_".to_owned(), type_sexpr);
+            format!("({} {typeinfo} {})", query.keyword(), boxed(value))
+        }
+        E::OffsetOfExpression { typeinfo, field } => {
+            format!("(offsetof {} {field})", type_sexpr(typeinfo))
+        }
         E::StringLiteralExpression { value } => format!("{value:?}"),
         E::AtExpression => "@".to_owned(),
         E::BinaryExpression {
@@ -1434,5 +1446,25 @@ fn extern_functions() {
     assert_eq!(
         errors("fn f(...) {}"),
         ["stdin:1:6: Expected identifier, but got '...'"]
+    );
+}
+
+#[test]
+fn null_literal() {
+    assert_eq!(expr("p != NULL"), "(!= p NULL)");
+}
+
+#[test]
+fn layout_queries_keep_each_reading() {
+    // A name could be a type or a value; the checker decides
+    assert_eq!(expr("sizeof(x)"), "(sizeof x x)");
+    assert_eq!(expr("alignof(*p)"), "(alignof *p (* p))");
+    // Only a type, or only a value
+    assert_eq!(expr("sizeof(u8[?])"), "(sizeof u8[?] _)");
+    assert_eq!(expr("countof(a.b)"), "(countof _ (. a b))");
+    assert_eq!(expr("offsetof(geo::Point, y)"), "(offsetof geo::Point y)");
+    assert_eq!(
+        errors("fn f() { sizeof(1 +); }"),
+        ["stdin:1:20: Expected expression, but got ')'"]
     );
 }

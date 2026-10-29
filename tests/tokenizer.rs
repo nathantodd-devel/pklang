@@ -468,3 +468,11 @@ fn comment_inside_string_is_not_a_comment() {
     assert_eq!(tokens.len(), 1);
     assert_eq!(tokens[0].kind.token_type(), TokenType::StringLiteral);
 }
+
+#[test]
+fn null() {
+    let tokens = ok("NULL Null null");
+    assert_eq!(tokens[0].kind, TokenKind::NullLiteral);
+    assert_eq!(tokens[1].kind.token_type(), TokenType::Identifier);
+    assert_eq!(tokens[2].kind.token_type(), TokenType::Identifier);
+}

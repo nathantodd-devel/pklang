@@ -3,24 +3,28 @@
 namespace std::io {
     /// Prints formatted text to standard output.
     /// @arg {format} a format string like "%d\n"
+    /// @CFormat {format}
     /// @returns the number of bytes written, or a negative number on error
     pub extern "C" fn printf(format: u8[?], ...) -> s32;
 
     /// Prints formatted text to a stream.
     /// @arg {stream} the stream to write to
     /// @arg {format} a format string
+    /// @CFormat {format}
     /// @returns the number of bytes written, or a negative number on error
     pub extern "C" fn fprintf(stream: *void, format: u8[?], ...) -> s32;
 
     /// Prints formatted text to a file descriptor.
     /// @arg {fd} the file descriptor to write to
     /// @arg {format} a format string
+    /// @CFormat {format}
     /// @returns the number of bytes written, or a negative number on error
     pub extern "C" fn dprintf(fd: s32, format: u8[?], ...) -> s32;
 
     /// Formats text into a buffer, null-terminated.
     /// @arg {buffer} where to write; it must be big enough
     /// @arg {format} a format string
+    /// @CFormat {format}
     /// @returns the number of bytes written, not counting the terminator
     pub extern "C" fn sprintf(buffer: u8[?], format: u8[?], ...) -> s32;
 
@@ -28,6 +32,7 @@ namespace std::io {
     /// @arg {buffer} where to write
     /// @arg {size} the size of `buffer`, including the terminator
     /// @arg {format} a format string
+    /// @CFormat {format}
     /// @returns the length the whole text would have had
     pub extern "C" fn snprintf(buffer: u8[?], size: usize, format: u8[?], ...) -> s32;
 

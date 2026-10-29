@@ -1,0 +1,21 @@
+import std::io::printf;
+import std::str::strchr;
+
+let nothing: *s32 = NULL;
+
+fn find(text: u8[?], c: u8) -> bool {
+    strchr(text, c) != NULL
+}
+
+fn main() -> s32 {
+    let p = std::mem::malloc(8);
+    if (p == NULL) {
+        return 1;
+    }
+    let q: *s32 = p;
+    printf("%d %d %d %d\n", nothing == NULL, q != NULL, find("hello", 'l'), find("hello", 'z'));
+    let none: u8[?] = std::process::getenv("MINLANG_SURELY_UNSET");
+    printf("%d\n", none == NULL);
+    std::mem::free(p);
+    0
+}

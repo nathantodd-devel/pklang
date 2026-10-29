@@ -117,6 +117,22 @@ impl Type {
         )
     }
 
+    /// What a `*T` or `T[?]` steps over in pointer arithmetic: `T`, or a byte
+    /// for `*void`, as in GCC.
+    pub fn element(&self) -> Option<Type> {
+        match self {
+            Self::Pointer(inner) if **inner == Self::Void => {
+                Some(Self::Int(IntType::new(false, 8)))
+            }
+            Self::Pointer(inner)
+            | Self::Array {
+                element: inner,
+                size: None,
+            } => Some((**inner).clone()),
+            _ => None,
+        }
+    }
+
     pub fn is_integer(&self) -> bool {
         matches!(self, Self::Int(_) | Self::UntypedInt(_))
     }

@@ -2,6 +2,7 @@
 //! input and output, and analyzes each open document whenever it changes.
 
 pub mod analysis;
+pub mod format;
 
 use std::collections::HashMap;
 use std::error::Error;
@@ -475,7 +476,10 @@ impl Server {
                     (problem.line, problem.column),
                     (problem.line, problem.column + problem.length),
                 )),
-                severity: Some(DiagnosticSeverity::ERROR),
+                severity: Some(match problem.severity {
+                    analysis::Severity::Error => DiagnosticSeverity::ERROR,
+                    analysis::Severity::Warning => DiagnosticSeverity::WARNING,
+                }),
                 source: Some("minlang".to_owned()),
                 message: problem.message.clone(),
                 ..Diagnostic::default()

@@ -1,0 +1,53 @@
+import std::io::printf;
+import std::mem::{malloc, free};
+
+struct Header {
+    tag: u8,
+    length: u32,
+    flag: bool,
+    total: f64,
+}
+
+enum Small: u8 { A, B }
+
+fn main() -> s32 {
+    // Sizes and alignments match C's on x86-64
+    printf("%zu %zu %zu %zu %zu\n", sizeof(u8), sizeof(u32), sizeof(f64), sizeof(*void), sizeof(bool));
+    printf("%zu %zu %zu\n", sizeof(Header), alignof(Header), sizeof(Small));
+    printf("%zu %zu %zu %zu\n", offsetof(Header, tag), offsetof(Header, length), offsetof(Header, flag), offsetof(Header, total));
+
+    // A value's type is measured, without evaluating it
+    let buffer: u8[64]{0};
+    let numbers: s32[10]{0};
+    printf("%zu %zu %zu %zu\n", sizeof(buffer), countof(buffer), sizeof(numbers), countof(numbers));
+    printf("%zu %zu\n", sizeof(numbers[0]), sizeof(1.5));
+
+    // Pointer arithmetic steps by elements
+    let values: *s32 = malloc(countof(numbers) * sizeof(s32));
+    for (let i: s32 = 0; i < 10; i++) {
+        *(values + i) = i * i;
+    }
+    let p = values + 3;
+    let q = p;
+    q++;
+    q += 2;
+    printf("%d %d %d %lld\n", *p, *q, *(q - 1), q - values);
+
+    // `*void` steps by bytes, as in GCC
+    let bytes = malloc(16);
+    let tenth: *u8 = bytes + 10;
+    *tenth = 7u8;
+    printf("%lld %d\n", tenth - (bytes as *u8), *tenth);
+
+    // Walking a string with a `u8[?]`
+    let text: u8[?] = "minlang";
+    let cursor = text;
+    while (cursor[0] != 0u8) {
+        cursor++;
+    }
+    printf("%lld\n", cursor - text);
+
+    free(values);
+    free(bytes);
+    0
+}

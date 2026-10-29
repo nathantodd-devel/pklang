@@ -112,6 +112,8 @@ highlight of matching names, rename, the document outline, and completion of
 keywords, types, names in scope, enum variants after `Enum::` and fields
 after `value.`. Its semantic tokens color names by what they are, using the
 checker: parameters, enum variants, struct fields, built-ins and so on.
+It also warns about format strings that don't fit their arguments (see
+[`@CFormat`](#standard-library)).
 
 For instant coloring before the server answers, there's a tree-sitter grammar
 (`editors/tree-sitter-minlang`, used by Zed, Neovim and Helix) and a TextMate
@@ -186,8 +188,11 @@ block's last expression, if it has no trailing `;`, is the block's value.
 | Jumps | `return;` `return x;` `break;` `continue;` |
 | Assignment | `x = 1;` and compound forms `+=` `-=` `*=` `/=` `%=` `&=` `\|=` `^=` `<<=` `>>=` |
 | Cast | `x as u8` |
+| Sizes | `sizeof(Point)` `sizeof(buffer)` `alignof(f64)` `countof(buffer)` (elements of a `T[N]`) `offsetof(Point, y)`: `usize` constants, laid out as C does on x86-64. They take a type or a value, whose type is measured without evaluating it; a name that's both is the value |
+| Pointer arithmetic | `p + n` `p - n` `p += n` `p++` step by elements of `*T` or `T[?]` (bytes for `*void`, as in GCC); `p - q` is how many elements apart they are, an `s64` |
 | Block | `{ strcat(@, "hi"); @ }`, where `@` is the value being initialized |
-| Literals | `42` `0xffu8` `2.5f32` `'a'` `'\n'` `"text"` `true` `false` |
+| Literals | `42` `0xffu8` `2.5f32` `'a'` `'\n'` `"text"` `true` `false` `NULL` |
+| Null check | `if (p == NULL) { ... }`: `NULL` is a `*void`, so it compares with and converts to any `*T` or `T[?]` (references can't be null) |
 
 The built-in types are `u8` `u16` `u32` `u64` `usize` `s8` `s16` `s32` `s64`
 `f32` `f64` and `bool`; they need no import. Types are named (`s32`, `types::Foo`), pointers (`*T`, or `*void` for any pointer), references (`&T`),
@@ -416,11 +421,20 @@ namespace std::mem {
 import, and `import std::mem::{malloc, free};` gives the bare names. A
 program's own `namespace std::mem { ... }` adds to it. Executables link libm.
 
+**Format strings:** a doc comment tag `@CFormat {format}` marks a function's
+parameter `format` as a printf-style format string (without `{format}`, it's
+the last one before `...`). The printf family has it, so the language server
+checks a literal format against the arguments after C's promotions, and warns
+with a fix: `printf("%d", n)` with a `u64` `n` says to use `%llu`, and
+`usize` takes `%zu`. Conversions without an argument, and arguments without a
+conversion, are flagged too.
+
 **C types:** `int` is `s32`, `long` is `s64`, `size_t` is `usize`, `double`
 is `f64` and `char *` is `u8[?]`. Other pointers (`void *`, `FILE *`,
 `char **`) are `*void`, which accepts any pointer, reference or array and
-converts to any `*T` or `T[?]`: `let numbers: s32[?] = malloc(32);`. A literal
-`0` passed as a `*void` is the null pointer: `time(0)`. The extra arguments of
+converts to any `*T` or `T[?]`: `let numbers: s32[?] = malloc(32);`. `NULL`
+is the null pointer, as is a literal `0` passed as a `*void`: `time(NULL)`,
+`if (malloc(16) == NULL) { ... }`. The extra arguments of
 a variadic function are promoted as in C. Functions that take function
 pointers (`qsort`) or a `va_list` can't be declared yet.
 
@@ -508,7 +522,8 @@ src/
                mangle.rs (symbol names), layout.rs (sizes and alignment),
                driver.rs (runs clang)
   lsp/         Language server: mod.rs (protocol), analysis.rs (diagnostics,
-               semantic tokens, hover, definitions, completion)
+               semantic tokens, hover, definitions, completion), format.rs
+               (checking @CFormat format strings)
   modules.rs   Finds, parses and checks the files a program imports
   diagnostic.rs  Renders errors with their source line
   error.rs     Shared GenericError<K> positioned error type

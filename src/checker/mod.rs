@@ -30,8 +30,8 @@ use builtins::PRIMITIVES;
 use types::{array_compatible, common_numeric};
 
 use crate::parser::{
-    Ast, BinaryOperator, Block, Expression, ExpressionKind, Location, Param, Pattern, PatternKind,
-    TypeInfo, UnaryOperator, VariantFields,
+    Ast, BinaryOperator, Block, Expression, ExpressionKind, LayoutQuery, Location, Param, Pattern,
+    PatternKind, TypeInfo, UnaryOperator, VariantFields,
 };
 
 /// Where an item was declared, for naming it in generated code: the names of
@@ -158,6 +158,16 @@ pub enum Export {
     Enum(usize),
 }
 
+/// An addition or subtraction involving a pointer (`*T` or `T[?]`), which
+/// steps by elements as in C.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PointerArithmetic {
+    /// `p + n`, `n + p`, `p - n`, and `p += n` and `p -= n`: a pointer.
+    Offset,
+    /// `p - q`: how many elements apart they are, an `s64`.
+    Difference,
+}
+
 /// What a name in an expression or pattern refers to.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Resolution {
@@ -185,6 +195,10 @@ pub struct CheckedProgram {
     pub declarations: HashMap<usize, usize>,
     /// The variable each `@` refers to.
     pub at_targets: HashMap<usize, usize>,
+    /// For `sizeof`, `alignof`, `countof` and `offsetof`, the type measured.
+    pub layouts: HashMap<usize, Type>,
+    /// For binary operators and compound assignments on pointers.
+    pub pointer_arithmetic: HashMap<usize, PointerArithmetic>,
     pub variables: Vec<VariableInfo>,
     pub structs: Vec<StructDef>,
     pub enums: Vec<EnumDef>,
@@ -1458,6 +1472,61 @@ impl Checker {
                 }
             }
             ExpressionKind::BooleanLiteralExpression { .. } => Type::Bool,
+            ExpressionKind::NullLiteralExpression => Type::void_pointer(),
+            ExpressionKind::LayoutExpression {
+                query,
+                typeinfo,
+                value,
+            } => {
+                let as_type = typeinfo
+                    .as_ref()
+                    .filter(|typeinfo| value.is_none() || self.names_type(typeinfo, position));
+                let ty = match (as_type, value) {
+                    (Some(typeinfo), _) => self.resolve_type(typeinfo, position),
+                    (None, Some(value)) => match self.check_expression(value) {
+                        // Measured as it would be stored without context
+                        Type::UntypedInt(_) => Type::Int(IntType::S32),
+                        Type::UntypedFloat => Type::Float(64),
+                        ty => ty,
+                    },
+                    (None, None) => Type::Unknown,
+                };
+                match (query, &ty) {
+                    (_, Type::Unknown)
+                    | (LayoutQuery::CountOf, Type::Array { size: Some(_), .. }) => {}
+                    (LayoutQuery::CountOf, _) => {
+                        let name = self.type_name(&ty);
+                        self.error(CheckErrorKind::CountOfNeedsArray(name), position);
+                    }
+                    (_, Type::Void | Type::Never) => {
+                        let name = self.type_name(&ty);
+                        self.error(CheckErrorKind::NoSize(name), position);
+                    }
+                    _ => {}
+                }
+                self.program.layouts.insert(id, ty);
+                Type::Int(IntType::USIZE)
+            }
+            ExpressionKind::OffsetOfExpression { typeinfo, field } => {
+                let ty = self.resolve_type(typeinfo, position);
+                match &ty {
+                    Type::Struct(struct_id) => {
+                        let definition = &self.program.structs[*struct_id];
+                        if !definition.fields.iter().any(|(name, _)| name == field) {
+                            let container = definition.name.clone();
+                            let field = field.clone();
+                            self.error(CheckErrorKind::UnknownField { container, field }, position);
+                        }
+                    }
+                    Type::Unknown => {}
+                    _ => {
+                        let name = self.type_name(&ty);
+                        self.error(CheckErrorKind::NotAStruct(name), position);
+                    }
+                }
+                self.program.layouts.insert(id, ty);
+                Type::Int(IntType::USIZE)
+            }
             ExpressionKind::IdentifierExpression { name } => {
                 self.check_value_path(name, id, position)
             }
@@ -1808,7 +1877,7 @@ impl Checker {
             }),
             ExpressionKind::IncrementExpression { target, decrement } => {
                 let (ty, _) = self.check_place(target, true);
-                if !ty.is_integer() && ty != Type::Unknown {
+                if !ty.is_integer() && ty.element().is_none() && ty != Type::Unknown {
                     self.error(
                         CheckErrorKind::InvalidOperand {
                             operator: if *decrement { "--" } else { "++" },
@@ -2056,6 +2125,12 @@ impl Checker {
             };
         }
 
+        if matches!(operator, B::Add | B::Sub)
+            && let Some(result) = self.pointer_arithmetic(operator, left, right, id)
+        {
+            return result;
+        }
+
         // The type both operands are converted to
         let operands = match operator {
             B::LogicalAnd | B::LogicalOr => {
@@ -2064,6 +2139,8 @@ impl Checker {
             B::Eq | B::Neq => {
                 if left.is_numeric() && right.is_numeric() {
                     self.unify_numeric(left, right, left_position, right_position)
+                } else if let Some(pointer) = pointer_comparison(left, right) {
+                    Some(pointer)
                 } else {
                     // Enums with data would need their fields compared too
                     let comparable = match left {
@@ -2109,6 +2186,59 @@ impl Checker {
                 Type::Unknown
             }
         })
+    }
+
+    /// The result of `+` or `-` with a pointer, if it's pointer arithmetic:
+    /// a pointer plus or minus an integer, or two pointers of a type
+    /// subtracted.
+    fn pointer_arithmetic(
+        &mut self,
+        operator: BinaryOperator,
+        left: &Type,
+        right: &Type,
+        id: usize,
+    ) -> Option<Type> {
+        let (arithmetic, result) = match (left.element(), right.element()) {
+            (Some(_), None) if right.is_integer() => (PointerArithmetic::Offset, left.clone()),
+            (None, Some(_)) if operator == BinaryOperator::Add && left.is_integer() => {
+                (PointerArithmetic::Offset, right.clone())
+            }
+            (Some(_), Some(_)) if operator == BinaryOperator::Sub && left == right => (
+                PointerArithmetic::Difference,
+                Type::Int(IntType::new(true, 64)),
+            ),
+            _ => return None,
+        };
+        self.program.pointer_arithmetic.insert(id, arithmetic);
+        Some(result)
+    }
+
+    /// Whether `typeinfo` names a type rather than a value, as in
+    /// `sizeof(x)`: its innermost name must resolve to a type.
+    fn names_type(&mut self, typeinfo: &TypeInfo, position: Location) -> bool {
+        let mut inner = typeinfo;
+        let name = loop {
+            match inner {
+                TypeInfo::NamedType { name } => break name,
+                TypeInfo::PointerType { pointee: next }
+                | TypeInfo::ReferenceType { referent: next }
+                | TypeInfo::IteratorType { item: next }
+                | TypeInfo::ArrayType { element: next, .. } => inner = next,
+            }
+        };
+        if name == "void" {
+            return true;
+        }
+        // Asking mustn't report anything
+        let errors = self.errors.len();
+        let resolved = self.resolve_path(name, position);
+        self.errors.truncate(errors);
+        matches!(
+            resolved,
+            Some(Resolved::Symbol(
+                Symbol::Primitive(_) | Symbol::Struct(_) | Symbol::Enum(_)
+            ))
+        )
     }
 
     fn unary_result(&mut self, operator: UnaryOperator, operand: Type, position: Location) -> Type {
@@ -2718,6 +2848,22 @@ fn local_namespaces(items: &[&Expression], path: &mut Vec<String>, found: &mut H
             local_namespaces(&items.iter().collect::<Vec<_>>(), path, found);
             path.truncate(length);
         }
+    }
+}
+
+/// The type two pointers are compared as, if they can be: `*T` or `T[?]`, of
+/// the same type or with either a `*void`, like `p == NULL`.
+fn pointer_comparison(left: &Type, right: &Type) -> Option<Type> {
+    let pointer = |ty: &Type| matches!(ty, Type::Pointer(_) | Type::Array { size: None, .. });
+    if !pointer(left) || !pointer(right) {
+        return None;
+    }
+    if left.is_void_pointer() {
+        Some(right.clone())
+    } else if right.is_void_pointer() || left == right {
+        Some(left.clone())
+    } else {
+        None
     }
 }
 

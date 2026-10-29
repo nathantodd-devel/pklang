@@ -110,6 +110,7 @@ impl Tokenizer {
                 let kind = match raw.as_str() {
                     "true" => TokenKind::BooleanLiteral { value: true },
                     "false" => TokenKind::BooleanLiteral { value: false },
+                    "NULL" => TokenKind::NullLiteral,
                     _ => match Keyword::lookup(&raw) {
                         Some(keyword) => TokenKind::Keyword { keyword },
                         None => TokenKind::Identifier { name: raw.clone() },

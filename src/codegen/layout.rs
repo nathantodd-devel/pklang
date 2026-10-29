@@ -30,6 +30,20 @@ pub fn size_align(ty: &IrType, named: &NamedTypes) -> (u64, u64) {
     }
 }
 
+/// The byte offset of field `index` of a struct made of `fields`.
+pub fn field_offset(fields: &[IrType], index: usize, named: &NamedTypes) -> u64 {
+    let mut offset: u64 = 0;
+    for (position, field) in fields.iter().enumerate() {
+        let (size, align) = size_align(field, named);
+        offset = offset.next_multiple_of(align);
+        if position == index {
+            break;
+        }
+        offset += size;
+    }
+    offset
+}
+
 fn struct_size_align(fields: &[IrType], named: &NamedTypes) -> (u64, u64) {
     let mut offset: u64 = 0;
     let mut struct_align: u64 = 1;
@@ -82,6 +96,15 @@ mod tests {
         let ty = IrType::Struct(vec![IrType::I8, IrType::Double]);
         assert_eq!(layout(&ty), (16, 8));
         assert_eq!(layout(&IrType::Struct(Vec::new())), (0, 1));
+    }
+
+    #[test]
+    fn field_offsets_include_padding() {
+        let fields = [IrType::I8, IrType::I32, IrType::I8, IrType::Double];
+        let offsets: Vec<_> = (0..4)
+            .map(|index| field_offset(&fields, index, &NamedTypes::new()))
+            .collect();
+        assert_eq!(offsets, [0, 4, 8, 16]);
     }
 
     #[test]

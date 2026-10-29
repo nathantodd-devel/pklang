@@ -50,6 +50,10 @@
         {
           "name": "constant.language.boolean.minlang",
           "match": "\\b(true|false)\\b"
+        },
+        {
+          "name": "constant.language.null.minlang",
+          "match": "\\bNULL\\b"
         }
       ]
     },
@@ -98,7 +102,7 @@
         },
         {
           "name": "keyword.operator.cast.minlang",
-          "match": "\\bas\\b"
+          "match": "\\b(as|sizeof|alignof|countof|offsetof)\\b"
         },
         {
           "name": "storage.modifier.iter.minlang",

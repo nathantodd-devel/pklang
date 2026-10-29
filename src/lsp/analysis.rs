@@ -6,11 +6,12 @@
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
+use super::format;
 use crate::checker::{
     CheckedProgram, Checker, Resolution, Type, VariantShape, is_primitive, module_members,
 };
 use crate::parser::visit::{Node, walk};
-use crate::parser::{Ast, ExpressionKind, Parser, PatternKind};
+use crate::parser::{Ast, Expression, ExpressionKind, Parser, PatternKind};
 use crate::tokenizer::{Keyword, Punctuation, Token, TokenKind, TokenStream, Tokenizer};
 
 /// The semantic token types the server reports, in legend order.
@@ -100,6 +101,16 @@ pub struct Problem {
     /// In characters.
     pub length: usize,
     pub message: String,
+    pub severity: Severity,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Severity {
+    /// The program won't compile.
+    Error,
+    /// It compiles, but probably isn't right, like a `printf` conversion
+    /// that doesn't fit its argument.
+    Warning,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -184,6 +195,7 @@ pub fn analyze(source: &str, file: Option<&str>) -> Analysis {
             column,
             length,
             message,
+            severity: Severity::Error,
         });
     };
 
@@ -208,7 +220,8 @@ pub fn analyze(source: &str, file: Option<&str>) -> Analysis {
         .unwrap_or_default();
     let (program, check_errors) = Checker::new(file).with_imports(imports).check_partial(&ast);
     // Statements the parser skipped make the checker's errors misleading
-    if errors.is_empty() && parsed {
+    let complete = errors.is_empty() && parsed;
+    if complete {
         for error in &check_errors {
             report(error.line, error.column, error.message());
         }
@@ -225,6 +238,10 @@ pub fn analyze(source: &str, file: Option<&str>) -> Analysis {
         declarations: HashMap::new(),
     };
     analysis.classify();
+    if complete {
+        let warnings = analysis.format_problems();
+        analysis.problems.extend(warnings);
+    }
     analysis
 }
 
@@ -383,7 +400,9 @@ impl Analysis {
         // What the tokens are by themselves
         for index in 0..self.tokens.len() {
             let class = match &self.tokens[index].kind {
-                TokenKind::Keyword { .. } | TokenKind::BooleanLiteral { .. } => TokenClass::Keyword,
+                TokenKind::Keyword { .. }
+                | TokenKind::BooleanLiteral { .. }
+                | TokenKind::NullLiteral => TokenClass::Keyword,
                 TokenKind::IntegerLiteral { .. } | TokenKind::FloatLiteral { .. } => {
                     TokenClass::Number
                 }
@@ -929,6 +948,76 @@ impl Analysis {
             return None;
         }
         Some(format!("```minlang\n{}\n```", self.program.type_name(ty)))
+    }
+
+    /// Warnings about calls to functions tagged `@CFormat`, like `printf`,
+    /// whose format string doesn't fit their arguments.
+    fn format_problems(&self) -> Vec<Problem> {
+        let mut problems = Vec::new();
+        walk(&self.ast, &mut |node| {
+            let Node::Expression(Expression {
+                kind: ExpressionKind::CallExpression { callee, args },
+                ..
+            }) = node
+            else {
+                return;
+            };
+            let Some(Resolution::Function(function)) = self.program.resolutions.get(&callee.id)
+            else {
+                return;
+            };
+            let function = &self.program.functions[*function];
+            let Some(parameter) = function.doc.as_deref().and_then(format::format_parameter) else {
+                return;
+            };
+            let index = match parameter {
+                Some(name) => function.param_names.iter().position(|param| *param == name),
+                None => function.params.len().checked_sub(1),
+            };
+            let Some(format) = index.and_then(|index| args.get(index)) else {
+                return;
+            };
+            // Only a literal can be checked
+            let ExpressionKind::StringLiteralExpression { .. } = format.kind else {
+                return;
+            };
+            let Some(token) = self.tokens.get(format.tokens.start) else {
+                return;
+            };
+            let extra = args.get(function.params.len()..).unwrap_or_default();
+            let types: Vec<Type> = extra
+                .iter()
+                .map(|arg| {
+                    let ty = self.program.types.get(&arg.id);
+                    ty.cloned().unwrap_or(Type::Unknown)
+                })
+                .collect();
+
+            for problem in format::check(&token.raw, &types, &self.program) {
+                let (line, column, length) = match problem.place {
+                    format::Place::Format { start, end } => {
+                        (token.line, token.col + start, end - start)
+                    }
+                    format::Place::Argument(index) => {
+                        let position = extra[index].position;
+                        let length = if position.start.line == position.end.line {
+                            position.end.col - position.start.col
+                        } else {
+                            1
+                        };
+                        (position.start.line, position.start.col, length)
+                    }
+                };
+                problems.push(Problem {
+                    line,
+                    column,
+                    length,
+                    message: problem.message,
+                    severity: Severity::Warning,
+                });
+            }
+        });
+        problems
     }
 
     /// The document's outline: its namespaces, functions, structs, enums and

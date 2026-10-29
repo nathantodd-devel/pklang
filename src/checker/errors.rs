@@ -51,6 +51,11 @@ pub enum CheckErrorKind {
     UnknownAbi(String),
     /// `void` other than as `*void`.
     BareVoid,
+    /// `countof` of something other than a `T[N]`.
+    CountOfNeedsArray(String),
+    /// `sizeof` or `alignof` of something without a size, like a call
+    /// returning nothing.
+    NoSize(String),
     /// `container` has no variant or member called `member`.
     UnknownMember {
         container: String,
@@ -192,6 +197,11 @@ impl fmt::Display for CheckErrorKind {
                 write!(f, "Unknown ABI \"{abi}\"; only extern \"C\" is supported")
             }
             Self::BareVoid => f.write_str("'void' can only be pointed to, as '*void'"),
+            Self::CountOfNeedsArray(ty) => write!(
+                f,
+                "'countof' needs an array of known size like 'u8[64]', but this is '{ty}'"
+            ),
+            Self::NoSize(ty) => write!(f, "'{ty}' has no size"),
             Self::UnknownMember { container, member } => {
                 write!(f, "'{container}' has no member '{member}'")
             }

@@ -1370,3 +1370,62 @@ fn the_standard_library_is_always_loaded() {
         ["'std::io' has no member 'nope'"]
     );
 }
+
+#[test]
+fn null() {
+    ok("let global: *s32 = NULL;
+        fn f(p: *s32, text: u8[?], any: *void) -> bool {
+            let q: *u8 = NULL; let r: u8[?] = NULL;
+            p == NULL && NULL != text && any == NULL && q == NULL && r != NULL && p == global
+        }");
+    assert_eq!(
+        messages(
+            "fn f(p: *s32, q: *u8, r: &s32) { let a: s32 = NULL; let b: &s32 = NULL; p == q; r == NULL; }"
+        ),
+        [
+            "Expected 's32', found '*void'",
+            "Expected '&s32', found '*void'",
+            "Cannot apply '==' to '*s32' and '*u8'",
+            "Cannot apply '==' to '&s32' and '*void'"
+        ]
+    );
+}
+
+#[test]
+fn layout_queries() {
+    ok("struct P { x: s32 }
+        fn f(p: P, numbers: s32[8]) -> usize {
+            let x: s32 = 1;
+            sizeof(P) + alignof(*void) + offsetof(P, x) + countof(numbers) + sizeof(x) + sizeof(p.x)
+        }");
+    assert_eq!(
+        messages("struct P { x: s32 } fn none() {}
+                  fn f(text: u8[?]) { countof(text); offsetof(P, y); offsetof(s32, x); sizeof(none()); let n: u32 = sizeof(P); }"),
+        [
+            "'countof' needs an array of known size like 'u8[64]', but this is 'u8[?]'",
+            "'P' has no field 'y'",
+            "'s32' is not a struct",
+            "'void' has no size",
+            "Expected 'u32', found 'usize'; use 'as u32' to convert"
+        ]
+    );
+}
+
+#[test]
+fn pointer_arithmetic() {
+    ok("fn f(p: *s32, q: *s32, text: u8[?], any: *void, n: usize) {
+            let a: *s32 = p + 1; let b: *s32 = 2 + p; let c: *s32 = p - n;
+            let d: s64 = q - p; let e: u8[?] = text + 1; let g: *void = any + 3;
+            p += 2; p -= 1; p++; text--;
+        }");
+    assert_eq!(
+        messages("fn f(p: *s32, q: *u8, r: &s32) { p - q; p + 1.5; 2 - p; r + 1; p * 2; }"),
+        [
+            "Cannot apply '-' to '*s32' and '*u8'",
+            "Cannot apply '+' to '*s32' and 'float'",
+            "Cannot apply '-' to 'integer' and '*s32'",
+            "Cannot apply '+' to '&s32' and 'integer'",
+            "Cannot apply '*' to '*s32' and 'integer'"
+        ]
+    );
+}

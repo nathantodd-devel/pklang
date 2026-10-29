@@ -146,6 +146,27 @@ pub enum BinaryOperator {
     Mod,
 }
 
+/// What `sizeof`, `alignof` or `countof` measures of a type.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub enum LayoutQuery {
+    /// Bytes, padding included.
+    SizeOf,
+    /// The alignment in bytes.
+    AlignOf,
+    /// The elements of a `T[N]`.
+    CountOf,
+}
+
+impl LayoutQuery {
+    pub fn keyword(self) -> &'static str {
+        match self {
+            Self::SizeOf => "sizeof",
+            Self::AlignOf => "alignof",
+            Self::CountOf => "countof",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub enum UnaryOperator {
     /// `-x`
@@ -191,6 +212,23 @@ pub enum ExpressionKind {
     },
     BooleanLiteralExpression {
         value: bool,
+    },
+    /// `NULL`: the null pointer, a `*void`.
+    NullLiteralExpression,
+    /// `sizeof(T)` or `sizeof(value)`, and `alignof` and `countof` alike: a
+    /// `usize` known when compiling. What's inside the parentheses could be
+    /// read as a type, an expression or both (`sizeof(x)`), so each reading
+    /// that parses is kept; the checker uses the type if it names one. A
+    /// value isn't evaluated, only its type is measured.
+    LayoutExpression {
+        query: LayoutQuery,
+        typeinfo: Option<TypeInfo>,
+        value: Option<Box<Expression>>,
+    },
+    /// `offsetof(Point, y)`: the byte offset of a struct's field, a `usize`.
+    OffsetOfExpression {
+        typeinfo: TypeInfo,
+        field: String,
     },
     /// A name, possibly namespaced: `x`, `std::io::printf`.
     IdentifierExpression {

@@ -226,6 +226,9 @@ module.exports = grammar({
         $.string_literal,
         $.char_literal,
         $.boolean_literal,
+        $.null_literal,
+        $.layout_expression,
+        $.offsetof_expression,
         $.parenthesized_expression,
         $.unary_expression,
         $.binary_expression,
@@ -318,6 +321,25 @@ module.exports = grammar({
 
     cast_expression: ($) =>
       prec.left(PREC.cast, seq(field('value', $._expression), 'as', field('type', $._type))),
+
+    // `sizeof(T)` or `sizeof(value)`; a lone name reads as a value
+    layout_expression: ($) =>
+      seq(
+        choice('sizeof', 'alignof', 'countof'),
+        '(',
+        field('operand', choice(prec.dynamic(1, $._expression), $._type)),
+        ')',
+      ),
+
+    offsetof_expression: ($) =>
+      seq(
+        'offsetof',
+        '(',
+        field('type', $._type),
+        ',',
+        field('field', $._field_identifier),
+        ')',
+      ),
 
     call_expression: ($) =>
       prec(PREC.postfix, seq(field('function', $._expression), field('arguments', $.arguments))),
@@ -497,5 +519,7 @@ module.exports = grammar({
     escape_sequence: (_) => token.immediate(/\\./),
 
     boolean_literal: (_) => choice('true', 'false'),
+
+    null_literal: (_) => 'NULL',
   },
 });
