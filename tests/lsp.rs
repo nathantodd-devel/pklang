@@ -600,3 +600,30 @@ fn f(big: u64, size: usize, name: u8[?]) {
         ]
     );
 }
+
+#[test]
+fn hover_shows_checked_optionals() {
+    let source = "fn take(p: *s32) {}
+fn f(maybe: ?*s32) {
+    let q = maybe;
+    if (q != NULL) {
+        take(q);
+    }
+    q == NULL;
+}
+";
+    let analysis = analyze(source, None);
+    // At the start of the name: just after a one-letter name is the next token
+    let hover = |line_text, needle| {
+        let (line, column) = find(source, line_text, needle);
+        analysis.hover(line, column)
+    };
+    let code = |text: &str| format!("```minlang\n{text}\n```");
+
+    assert_eq!(
+        hover("take(q)", "q"),
+        Some(code("let q: *s32") + "\n\nDeclared `?*s32`; checked against NULL here.")
+    );
+    assert_eq!(hover("q == NULL", "q"), Some(code("let q: ?*s32")));
+    assert_eq!(hover("let q", "q"), Some(code("let q: ?*s32")));
+}

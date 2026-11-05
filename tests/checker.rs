@@ -1463,6 +1463,41 @@ fn optional_arrays() {
 }
 
 #[test]
+fn loops_keep_checks_that_hold_every_iteration() {
+    // Assigning something not NULL keeps the check
+    ok("fn take(p: *s32) {}
+        fn make() -> ?*s32 { NULL }
+        fn f(a: ?*s32, b: ?*s32, n: s32) {
+            if (a == NULL || b == NULL) { return; }
+            for (let i = 0; i < n; i++) {
+                take(a); take(b);
+                let next = make();
+                if (next == NULL) { return; }
+                a = b; b = next;
+            }
+            while (n > 0) { take(a); a = b; }
+            loop { take(a); if (n > 0) { break; } a = b; }
+            do { take(a); a = b; } while (n > 0);
+            take(a); take(b);
+        }");
+
+    // `b` may be NULL after the first iteration, and so `a` after the second
+    assert_eq!(
+        messages(
+            "fn take(p: *s32) {}
+            fn f(a: ?*s32, b: ?*s32, maybe: ?*s32, n: s32) {
+                if (a == NULL || b == NULL) { return; }
+                while (n > 0) { take(a); take(b); a = b; b = maybe; }
+            }"
+        ),
+        [
+            "Expected '*s32', found '?*s32', which may be NULL; check it with '!= NULL' first, or use 'as *s32' if it can't be",
+            "Expected '*s32', found '?*s32', which may be NULL; check it with '!= NULL' first, or use 'as *s32' if it can't be",
+        ]
+    );
+}
+
+#[test]
 fn null_checks_narrow() {
     ok("import std::mem::{malloc, free};
         struct Node { value: s32, next: ?*Node }

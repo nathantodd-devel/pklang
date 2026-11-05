@@ -621,7 +621,10 @@ impl Analysis {
                     }
                     ExpressionKind::MemberExpression { target, member } => {
                         let mut ty = self.program.types.get(&target.id).cloned();
-                        while let Some(Type::Reference(inner) | Type::Pointer(inner)) = ty {
+                        while let Some(
+                            Type::Reference(inner) | Type::Pointer(inner) | Type::Optional(inner),
+                        ) = ty
+                        {
                             ty = Some(*inner);
                         }
                         let field = match ty {
@@ -922,6 +925,20 @@ impl Analysis {
     pub fn hover(&self, line: usize, column: usize) -> Option<String> {
         if let Some(target) = self.target_at(line, column) {
             let mut text = format!("```minlang\n{}\n```", self.describe(target));
+            // A `?T` checked against NULL is a `T` where it's used
+            if let Target::Variable(variable) = target
+                && let Some(index) = self.token_at(line, column)
+                && let Some(checked) = self.checked_type(index, *variable)
+            {
+                let info = &self.program.variables[*variable];
+                let keyword = if info.constant { "const" } else { "let" };
+                text = format!(
+                    "```minlang\n{keyword} {}: {}\n```\n\nDeclared `{}`; checked against NULL here.",
+                    info.name,
+                    self.program.type_name(&checked),
+                    self.program.type_name(&info.ty),
+                );
+            }
             if let Target::Function(function) = target
                 && let Some(doc) = &self.program.functions[*function].doc
             {
@@ -948,6 +965,22 @@ impl Analysis {
             return None;
         }
         Some(format!("```minlang\n{}\n```", self.program.type_name(ty)))
+    }
+
+    /// The type of the use of `variable` at token `index`, if checking it
+    /// against NULL made it something other than its declared type.
+    fn checked_type(&self, index: usize, variable: usize) -> Option<Type> {
+        let mut found = None;
+        walk(&self.ast, &mut |node| {
+            if let Node::Expression(e) = node
+                && let ExpressionKind::IdentifierExpression { .. } = e.kind
+                && e.tokens.contains(&index)
+                && self.program.resolutions.get(&e.id) == Some(&Resolution::Variable(variable))
+            {
+                found = self.program.types.get(&e.id).cloned();
+            }
+        });
+        found.filter(|ty| *ty != self.program.variables[variable].ty)
     }
 
     /// Warnings about calls to functions tagged `@CFormat`, like `printf`,
@@ -1332,7 +1365,7 @@ impl Analysis {
                     .map(|info| info.ty.clone())
             }
         };
-        while let Some(Type::Reference(inner) | Type::Pointer(inner)) = ty {
+        while let Some(Type::Reference(inner) | Type::Pointer(inner) | Type::Optional(inner)) = ty {
             ty = Some(*inner);
         }
         let Some(Type::Struct(id)) = ty else {

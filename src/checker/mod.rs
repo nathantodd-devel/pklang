@@ -296,7 +296,7 @@ enum Item<'a> {
 }
 
 /// Something `break` can leave: a loop, `do` or `switch`.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 struct Frame {
     /// Whether `continue` can target it.
     repeats: bool,
@@ -320,7 +320,7 @@ struct FunctionContext {
 }
 
 /// Where the checker currently is, for constructs only valid in some places.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 struct Context {
     function: Option<FunctionContext>,
     frames: Vec<Frame>,
@@ -329,6 +329,8 @@ struct Context {
     initializers: Vec<(Option<Type>, usize)>,
 }
 
+/// Cloned to check a loop's body as a trial and undo it (see `settle_loop`).
+#[derive(Clone)]
 pub struct Checker {
     filename: Option<String>,
     /// Whether the file sees the standard library's namespaces. Its own files
@@ -1570,26 +1572,53 @@ impl Checker {
         }
     }
 
-    /// Forgets that the variables assigned anywhere in `parts` of a loop
-    /// aren't NULL, before checking it: the assignment may happen on one
-    /// iteration and the use on the next.
-    fn forget_reassigned<'a>(&mut self, parts: impl IntoIterator<Item = &'a Expression>) {
-        let mut names = HashSet::new();
-        walk(parts, &mut |node| {
-            if let Node::Expression(Expression {
-                kind: ExpressionKind::AssignmentExpression { target, .. },
-                ..
-            }) = node
-                && let ExpressionKind::IdentifierExpression { name } = &target.kind
-            {
-                names.insert(name.clone());
+    /// Before checking a loop, drops what's known not to be NULL about the
+    /// variables it assigns, unless that still holds when the loop comes
+    /// back around: `a = b` keeps `a` not NULL if `b` isn't, but `a = NULL`
+    /// doesn't, and a use earlier in the body would see it on the next
+    /// iteration. `iteration` checks one pass through the loop from the
+    /// current state and returns the state where the next one starts. It's
+    /// run as a trial and undone, dropping what didn't hold, until all that's
+    /// assumed does. Loops that assign no checked variable skip the trial.
+    fn settle_loop<'a>(
+        &mut self,
+        parts: impl IntoIterator<Item = &'a Expression>,
+        iteration: impl Fn(&mut Self) -> Flow,
+    ) {
+        let names = assigned_names(parts);
+        let Some(facts) = &self.flow else {
+            return;
+        };
+        let mut assumed: Vec<usize> = facts
+            .non_null
+            .iter()
+            .copied()
+            .filter(|id| names.contains(&self.program.variables[*id].name))
+            .collect();
+
+        while !assumed.is_empty() {
+            let saved = self.clone();
+            let next = iteration(self);
+            *self = saved;
+
+            // No way back around means nothing has to hold
+            let Some(next) = next else {
+                return;
+            };
+            let lost: Vec<usize> = assumed
+                .iter()
+                .copied()
+                .filter(|id| !next.non_null.contains(id))
+                .collect();
+            if lost.is_empty() {
+                return;
             }
-        });
-        let variables = &self.program.variables;
-        if let Some(facts) = &mut self.flow {
-            facts
-                .non_null
-                .retain(|id| !names.contains(&variables[*id].name));
+            assumed.retain(|id| !lost.contains(id));
+            if let Some(facts) = &mut self.flow {
+                for id in &lost {
+                    facts.non_null.remove(id);
+                }
+            }
         }
     }
 
@@ -2022,8 +2051,20 @@ impl Checker {
                 Type::Void
             }
             ExpressionKind::WhileExpression { condition, body } => {
-                self.forget_reassigned(
+                let check_condition = |checker: &mut Self| {
+                    checker.check_condition(condition);
+                    checker.null_checks(condition)
+                };
+                self.settle_loop(
                     std::iter::once(&**condition).chain(block_expressions(body)),
+                    |checker| {
+                        let (when_true, _) = check_condition(checker);
+                        assume_non_null(&mut checker.flow, &when_true);
+                        checker.push_frame(true);
+                        checker.check_block(body);
+                        let frame = checker.pop_frame();
+                        meet(checker.flow.take(), frame.continues)
+                    },
                 );
                 self.check_condition(condition);
                 let (when_true, when_false) = self.null_checks(condition);
@@ -2040,7 +2081,12 @@ impl Checker {
                 Type::Void
             }
             ExpressionKind::LoopExpression { body } => {
-                self.forget_reassigned(block_expressions(body));
+                self.settle_loop(block_expressions(body), |checker| {
+                    checker.push_frame(true);
+                    checker.check_block(body);
+                    let frame = checker.pop_frame();
+                    meet(checker.flow.take(), frame.continues)
+                });
                 self.push_frame(true);
                 self.check_block(body);
                 let frame = self.pop_frame();
@@ -2056,8 +2102,20 @@ impl Checker {
             ExpressionKind::DoExpression { body, condition } => {
                 // Only `do ... while` repeats, so a bare `do` can be left with
                 // `break` but not continued
-                if condition.is_some() {
-                    self.forget_reassigned(block_expressions(body).chain(condition.as_deref()));
+                if let Some(condition) = condition {
+                    self.settle_loop(
+                        block_expressions(body).chain(std::iter::once(&**condition)),
+                        |checker| {
+                            checker.push_frame(true);
+                            checker.check_block(body);
+                            let frame = checker.pop_frame();
+                            checker.flow = meet(checker.flow.take(), frame.continues);
+                            checker.check_condition(condition);
+                            let (when_true, _) = checker.null_checks(condition);
+                            assume_non_null(&mut checker.flow, &when_true);
+                            checker.flow.take()
+                        },
+                    );
                 }
                 self.push_frame(condition.is_some());
                 self.check_block(body);
@@ -2087,16 +2145,24 @@ impl Checker {
                     }
                 };
 
-                // The body may not run at all
-                self.forget_reassigned(block_expressions(body));
-                let before = self.flow.clone();
-                self.with_scope(|checker| {
-                    let variable = checker.declare_variable(binding, item, false, true, position);
-                    checker.program.declarations.insert(id, variable);
-                    checker.push_frame(true);
-                    checker.check_block_contents(body);
-                    checker.pop_frame();
+                let iterate = |checker: &mut Self| {
+                    checker.with_scope(|checker| {
+                        let variable =
+                            checker.declare_variable(binding, item.clone(), false, true, position);
+                        checker.program.declarations.insert(id, variable);
+                        checker.push_frame(true);
+                        checker.check_block_contents(body);
+                        checker.pop_frame()
+                    })
+                };
+                self.settle_loop(block_expressions(body), |checker| {
+                    let frame = iterate(checker);
+                    meet(checker.flow.take(), frame.continues)
                 });
+
+                // The body may not run at all
+                let before = self.flow.clone();
+                iterate(self);
                 self.flow = before;
                 Type::Void
             }
@@ -2110,39 +2176,49 @@ impl Checker {
                 if let Some(init) = init {
                     checker.check_expression(init);
                 }
-                checker.forget_reassigned(
-                    [condition, step, each]
-                        .into_iter()
-                        .filter_map(Option::as_deref)
-                        .chain(block_expressions(body)),
-                );
-                let (when_true, when_false) = match condition {
+                let check_condition = |checker: &mut Self| match condition {
                     Some(condition) => {
                         checker.check_condition(condition);
                         checker.null_checks(condition)
                     }
                     None => Default::default(),
                 };
+                // The body and then the step, starting after the condition
+                let check_body = |checker: &mut Self| {
+                    checker.push_frame(true);
+                    checker.with_scope(|checker| {
+                        if let Some(each) = each {
+                            checker.check_expression(each);
+                        }
+                        checker.check_block_contents(body);
+                    });
+                    let mut frame = checker.pop_frame();
+                    checker.flow = meet(checker.flow.take(), frame.continues.take());
+                    if let Some(step) = step {
+                        checker.check_expression(step);
+                    }
+                    frame
+                };
+                checker.settle_loop(
+                    [condition, step, each]
+                        .into_iter()
+                        .filter_map(Option::as_deref)
+                        .chain(block_expressions(body)),
+                    |checker| {
+                        let (when_true, _) = check_condition(checker);
+                        assume_non_null(&mut checker.flow, &when_true);
+                        check_body(checker);
+                        checker.flow.take()
+                    },
+                );
+                let (when_true, when_false) = check_condition(checker);
 
                 // Leaving the loop happens when the condition fails, which may
                 // be before the body ever runs
                 let mut after_condition = checker.flow.clone();
                 assume_non_null(&mut after_condition, &when_false);
                 assume_non_null(&mut checker.flow, &when_true);
-                checker.push_frame(true);
-
-                checker.with_scope(|checker| {
-                    if let Some(each) = each {
-                        checker.check_expression(each);
-                    }
-                    checker.check_block_contents(body);
-                });
-
-                let frame = checker.pop_frame();
-                checker.flow = meet(checker.flow.take(), frame.continues);
-                if let Some(step) = step {
-                    checker.check_expression(step);
-                }
+                let frame = check_body(checker);
 
                 // Without a condition, only `break` leaves the loop
                 checker.flow = match condition {
@@ -3193,6 +3269,23 @@ fn pointer_comparison(left: &Type, right: &Type) -> Option<Type> {
     } else {
         None
     }
+}
+
+/// The names of the variables assigned with `name = ...` (or `+=` and so on)
+/// anywhere in `parts`.
+fn assigned_names<'a>(parts: impl IntoIterator<Item = &'a Expression>) -> HashSet<String> {
+    let mut names = HashSet::new();
+    walk(parts, &mut |node| {
+        if let Node::Expression(Expression {
+            kind: ExpressionKind::AssignmentExpression { target, .. },
+            ..
+        }) = node
+            && let ExpressionKind::IdentifierExpression { name } = &target.kind
+        {
+            names.insert(name.clone());
+        }
+    });
+    names
 }
 
 /// The names of the variables whose address is taken with `&name` in
