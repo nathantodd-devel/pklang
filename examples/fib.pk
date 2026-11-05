@@ -1,0 +1,66 @@
+import std::io::{printf, dprintf};
+import std::mem::{malloc, realloc};
+
+fn iternts(src: u8[?]) -> iter u8 {
+    let i = 0;
+    loop {
+        if (src[i] == 0) {
+            return;
+        } else {
+            i++;
+            yield src[i-1];
+        }
+    }
+}
+
+fn strtou64(src: u8[?]) -> u64 {
+    let result:u64 = 0;
+    for c in iternts(src) {
+        // if the character is geq char code of 0
+        if (c >= '0' && c <= '9') {
+            result = result * 10 + (c - '0');
+        }
+    }
+    return result;
+}
+
+struct BigInt {
+    parts: u64[?],
+    len: usize,
+    cap: usize,
+}
+
+fn new_BigInt(src: u64) -> *BigInt {
+    let buffer: *BigInt  = malloc(sizeof(BigInt));
+    buffer.parts = malloc(sizeof(u64) * 16);
+    buffer.len = 1;
+    buffer.cap = 16;
+    buffer.parts[0] = src;
+    return buffer;
+}
+
+
+fn push_BigInt(self: *BigInt, val: u64) -> s32 {
+    if (self.len >= self.cap) {
+        let new_ptr: u64[?] = realloc(self.parts, self.cap * 2 * 8);
+        if (new_ptr == NULL) {
+            dprintf(2, "Failed to realloc");
+            return -1;
+        }
+        self.parts = new_ptr;
+        self.cap *= 2;
+    }
+    self.parts[self.len] = val;
+    self.len++;
+    return 0;
+}
+
+fn main(argc: s32, argv: u8[?][?]) -> s32  {
+    if (argc < 2) {
+        printf("woop\n");
+        return 1;
+    }
+    // printf("str repr %s %llu", argv[1], strtou64(argv[1]));
+
+    return 0;
+}
