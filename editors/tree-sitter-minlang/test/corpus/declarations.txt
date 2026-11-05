@@ -215,3 +215,43 @@ extern "C" fn free(pointer: *void);
         (identifier)
         (pointer_type
           (type_identifier))))))
+
+================================================================================
+Optional types
+================================================================================
+
+extern "C" fn realloc(pointer: ?*void, size: usize) -> ?*void;
+extern "C" fn strchr(text: u8[?], c: s32) -> ?u8[?];
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (extern_function_item
+    (string_literal)
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (optional_type
+          (pointer_type
+            (type_identifier))))
+      (parameter
+        (identifier)
+        (primitive_type)))
+    (optional_type
+      (pointer_type
+        (type_identifier))))
+  (extern_function_item
+    (string_literal)
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (array_type
+          (primitive_type)))
+      (parameter
+        (identifier)
+        (primitive_type)))
+    (optional_type
+      (array_type
+        (primitive_type)))))

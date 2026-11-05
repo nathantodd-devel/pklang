@@ -29,6 +29,7 @@ use num_bigint::BigInt;
 use builtins::PRIMITIVES;
 use types::{array_compatible, common_numeric};
 
+use crate::parser::visit::{Node, walk};
 use crate::parser::{
     Ast, BinaryOperator, Block, Expression, ExpressionKind, LayoutQuery, Location, Param, Pattern,
     PatternKind, TypeInfo, UnaryOperator, VariantFields,
@@ -240,16 +241,50 @@ enum Resolved {
     },
 }
 
-/// The variables definitely assigned at some point in the code, or `None` if
-/// that point can't be reached (it's after a `return`, `break` and so on).
-type Assigned = Option<HashSet<usize>>;
+/// What's known about the variables at some point in the code.
+#[derive(Debug, Clone, Default)]
+struct Facts {
+    /// The variables definitely assigned.
+    assigned: HashSet<usize>,
+    /// The `?T` variables known not to be NULL, because they were checked or
+    /// assigned a `*T`. They're read as `*T`.
+    non_null: HashSet<usize>,
+}
 
-/// The variables assigned on both of two paths that join.
-fn meet(a: Assigned, b: Assigned) -> Assigned {
+/// What's known at some point in the code, or `None` if that point can't be
+/// reached (it's after a `return`, `break` and so on).
+type Flow = Option<Facts>;
+
+/// What's known on both of two paths that join.
+fn meet(a: Flow, b: Flow) -> Flow {
     match (a, b) {
         (None, other) | (other, None) => other,
-        (Some(a), Some(b)) => Some(a.intersection(&b).copied().collect()),
+        (Some(a), Some(b)) => Some(Facts {
+            assigned: a.assigned.intersection(&b.assigned).copied().collect(),
+            non_null: a.non_null.intersection(&b.non_null).copied().collect(),
+        }),
     }
+}
+
+/// Records that `variables` aren't NULL, if the code is reachable.
+fn assume_non_null(flow: &mut Flow, variables: &[usize]) {
+    if let Some(facts) = flow {
+        facts.non_null.extend(variables);
+    }
+}
+
+/// Whether a value of `ty` is a pointer that can't be NULL, so a `?T`
+/// variable assigned it isn't either.
+fn is_non_null(ty: &Type) -> bool {
+    matches!(
+        ty,
+        Type::Pointer(_) | Type::Reference(_) | Type::Array { .. }
+    )
+}
+
+/// The expressions of a block, for walking.
+fn block_expressions(block: &Block) -> impl Iterator<Item = &Expression> {
+    block.body.iter().chain(block.result.as_deref())
 }
 
 /// A function, struct or enum found by `declare_items`, whose signature is
@@ -265,10 +300,10 @@ enum Item<'a> {
 struct Frame {
     /// Whether `continue` can target it.
     repeats: bool,
-    /// What's assigned at the `break`s that leave it.
-    breaks: Assigned,
-    /// What's assigned at the `continue`s that target it.
-    continues: Assigned,
+    /// What's known at the `break`s that leave it.
+    breaks: Flow,
+    /// What's known at the `continue`s that target it.
+    continues: Flow,
 }
 
 #[derive(Debug, Clone)]
@@ -278,6 +313,10 @@ struct FunctionContext {
     /// The item type, if this is a generator.
     yield_type: Option<Type>,
     depth: usize,
+    /// The names of variables whose address is taken with `&` somewhere in
+    /// the body. Writes through the reference can't be followed, so they're
+    /// never known not to be NULL.
+    address_taken: HashSet<String>,
 }
 
 /// Where the checker currently is, for constructs only valid in some places.
@@ -312,7 +351,7 @@ pub struct Checker {
     /// The imported files whose namespaces have been merged.
     merged: HashSet<String>,
     context: Context,
-    assigned: Assigned,
+    flow: Flow,
     program: CheckedProgram,
     /// Function ids by the id of their declaring expression.
     function_ids: HashMap<usize, usize>,
@@ -344,7 +383,7 @@ impl Checker {
             namespace: Vec::new(),
             merged: HashSet::new(),
             context: Context::default(),
-            assigned: Some(HashSet::new()),
+            flow: Some(Facts::default()),
             program: CheckedProgram::default(),
             function_ids: HashMap::new(),
             function_path: Vec::new(),
@@ -1085,6 +1124,15 @@ impl Checker {
             TypeInfo::PointerType { pointee } => {
                 Type::Pointer(Box::new(self.resolve_type(pointee, position)))
             }
+            TypeInfo::OptionalType { inner } => match self.resolve_type(inner, position) {
+                Type::Unknown => Type::Unknown,
+                inner if inner.can_be_optional() => Type::Optional(Box::new(inner)),
+                inner => {
+                    let name = self.type_name(&inner);
+                    self.error(CheckErrorKind::CannotBeOptional(name), position);
+                    Type::Unknown
+                }
+            },
             TypeInfo::ReferenceType { referent } => {
                 Type::Reference(Box::new(self.resolve_type(referent, position)))
             }
@@ -1141,6 +1189,7 @@ impl CheckedProgram {
             Type::Struct(id) => self.structs[*id].name.clone(),
             Type::Enum(id) => self.enums[*id].name.clone(),
             Type::Pointer(pointee) => format!("*{}", self.type_name(pointee)),
+            Type::Optional(inner) => format!("?{}", self.type_name(inner)),
             Type::Reference(referent) => format!("&{}", self.type_name(referent)),
             Type::Iterator(item) => format!("iter {}", self.type_name(item)),
             Type::Array { .. } => {
@@ -1158,7 +1207,13 @@ impl CheckedProgram {
                     }
                     element = inner;
                 }
-                format!("{}{dimensions}", self.type_name(element))
+                // `(?*u8)[4]` is an array of optional pointers
+                match element {
+                    Type::Optional(_) | Type::Iterator(_) => {
+                        format!("({}){dimensions}", self.type_name(element))
+                    }
+                    _ => format!("{}{dimensions}", self.type_name(element)),
+                }
             }
             Type::Void => "void".to_owned(),
             Type::Never => "never".to_owned(),
@@ -1171,7 +1226,8 @@ impl Checker {
     /// Whether a value of type `found` can be used where `expected` is wanted
     /// without a cast: the same type, a lossless widening, an untyped literal
     /// that fits, an array passed where its size is unknown, `&T` where `*T`
-    /// is wanted, or a conversion to or from C's `void *`.
+    /// is wanted, a conversion to or from C's `void *`, or anything that
+    /// converts to `T` where a `?T` is wanted. A `?T` is never a `T`.
     fn assignable(&self, found: &Type, expected: &Type) -> bool {
         match (found, expected) {
             (Type::Unknown, _) | (_, Type::Unknown) | (Type::Never, _) => true,
@@ -1188,7 +1244,11 @@ impl Checker {
                 true
             }
             // `0` is C's null pointer, as in `time(0)`
-            (Type::UntypedInt(Some(value)), to) if to.is_void_pointer() => *value == 0.into(),
+            (Type::UntypedInt(Some(value)), to) if to.is_optional_void_pointer() => {
+                *value == 0.into()
+            }
+            (Type::Optional(from), Type::Optional(to)) => self.assignable(from, to),
+            (_, Type::Optional(to)) => self.assignable(found, to),
             (from, Type::Pointer(_) | Type::Array { size: None, .. }) if from.is_void_pointer() => {
                 true
             }
@@ -1206,6 +1266,20 @@ impl Checker {
                 CheckErrorKind::LiteralOutOfRange {
                     value: value.to_string(),
                     expected: int.name(),
+                },
+                position,
+            );
+            return;
+        }
+
+        if !self.assignable(found, expected)
+            && let Some(checked) = found.non_null()
+            && self.assignable(&checked, expected)
+        {
+            self.error(
+                CheckErrorKind::MaybeNull {
+                    expected: self.type_name(expected),
+                    found: self.type_name(found),
                 },
                 position,
             );
@@ -1235,9 +1309,32 @@ impl Checker {
         );
     }
 
+    fn maybe_null_use(&mut self, action: &'static str, found: &Type, position: Location) {
+        self.error(
+            CheckErrorKind::MaybeNullUse {
+                action,
+                found: self.type_name(found),
+            },
+            position,
+        );
+    }
+
     fn check_coerced(&mut self, expression: &Expression, expected: &Type) {
         let found = self.check_expression(expression);
-        self.coerce(&found, expected, expression.position);
+        self.coerce_expression(expression, &found, expected);
+    }
+
+    /// `coerce` for an already checked `expression`, explaining that `NULL`
+    /// can't be a `*T` or `T[?]`.
+    fn coerce_expression(&mut self, expression: &Expression, found: &Type, expected: &Type) {
+        if let ExpressionKind::NullLiteralExpression = expression.kind
+            && expected.can_be_optional()
+        {
+            let name = self.type_name(expected);
+            self.error(CheckErrorKind::NullForNonNull(name), expression.position);
+            return;
+        }
+        self.coerce(found, expected, expression.position);
     }
 
     fn check_condition(&mut self, condition: &Expression) {
@@ -1246,18 +1343,23 @@ impl Checker {
 
     /// Whether `value as to` is allowed: any implicit conversion, plus
     /// conversions between numbers, from `bool` or a field-less enum to an
-    /// integer, between pointers, and between pointers and `usize`.
+    /// integer, between pointers, and between pointers and `usize`. A `?T`
+    /// casts to whatever a `T` does, which asserts that it isn't NULL.
     fn castable(&self, from: &Type, to: &Type) -> bool {
         if self.assignable(from, to) || (from.is_numeric() && to.is_numeric()) {
+            return true;
+        }
+        if let Some(checked) = from.non_null()
+            && self.castable(&checked, to)
+        {
             return true;
         }
         match (from, to) {
             (Type::Bool, Type::Int(_)) => true,
             (Type::Enum(id), Type::Int(_)) => !self.program.enums[*id].has_data(),
-            (Type::Pointer(_) | Type::Reference(_), Type::Pointer(_)) => true,
-            (Type::Pointer(_), Type::Int(int)) | (Type::Int(int), Type::Pointer(_)) => {
-                int.pointer_sized
-            }
+            (Type::Pointer(_) | Type::Reference(_), Type::Pointer(_) | Type::Optional(_)) => true,
+            (Type::Pointer(_), Type::Int(int))
+            | (Type::Int(int), Type::Pointer(_) | Type::Optional(_)) => int.pointer_sized,
             _ => false,
         }
     }
@@ -1337,8 +1439,8 @@ impl Checker {
     }
 
     fn mark_assigned(&mut self, id: usize) {
-        if let Some(assigned) = &mut self.assigned {
-            assigned.insert(id);
+        if let Some(facts) = &mut self.flow {
+            facts.assigned.insert(id);
         }
     }
 
@@ -1359,16 +1461,136 @@ impl Checker {
         // Globals start out zeroed, so only locals are tracked
         let unassigned = variable.depth != 0
             && self
-                .assigned
+                .flow
                 .as_ref()
-                .is_some_and(|assigned| !assigned.contains(&variable.id));
+                .is_some_and(|facts| !facts.assigned.contains(&variable.id));
         if unassigned {
             self.error(CheckErrorKind::MaybeUnassigned(name.to_owned()), position);
             // Report it once, not at every later read
             self.mark_assigned(variable.id);
         }
 
+        // A `?T` checked against NULL is a `T`
+        let checked = self
+            .flow
+            .as_ref()
+            .is_some_and(|facts| facts.non_null.contains(&variable.id));
+        if checked && let Some(non_null) = variable.ty.non_null() {
+            return non_null;
+        }
         variable.ty.clone()
+    }
+
+    /// Whether variable `id` is a `?T` that checking against NULL narrows to
+    /// a `T`: a local whose address isn't taken. Globals could be changed
+    /// by any call.
+    fn narrowable(&self, id: usize) -> bool {
+        let info = &self.program.variables[id];
+        let address_taken = self
+            .context
+            .function
+            .as_ref()
+            .is_some_and(|function| function.address_taken.contains(&info.name));
+        !info.global && matches!(info.ty, Type::Optional(_)) && !address_taken
+    }
+
+    /// Records whether variable `id`, just assigned a value of type `ty`,
+    /// may be NULL.
+    fn track_null(&mut self, id: usize, ty: &Type) {
+        let narrowable = self.narrowable(id);
+        if let Some(facts) = &mut self.flow {
+            if narrowable && is_non_null(ty) {
+                facts.non_null.insert(id);
+            } else {
+                facts.non_null.remove(&id);
+            }
+        }
+    }
+
+    /// The variables that `condition` shows aren't NULL when it's true, and
+    /// those it shows aren't when it's false: `p != NULL`, `p == NULL`, and
+    /// combinations of them with `&&`, `||` and `!`.
+    fn null_checks(&self, condition: &Expression) -> (Vec<usize>, Vec<usize>) {
+        match &condition.kind {
+            ExpressionKind::BinaryExpression {
+                operator: operator @ (BinaryOperator::Eq | BinaryOperator::Neq),
+                left,
+                right,
+            } => {
+                let is_null =
+                    |e: &Expression| matches!(e.kind, ExpressionKind::NullLiteralExpression);
+                let checked = match (is_null(left), is_null(right)) {
+                    (false, true) => self.checked_variable(left),
+                    (true, false) => self.checked_variable(right),
+                    _ => None,
+                };
+                match (checked, operator) {
+                    (Some(id), BinaryOperator::Neq) => (vec![id], Vec::new()),
+                    (Some(id), _) => (Vec::new(), vec![id]),
+                    (None, _) => Default::default(),
+                }
+            }
+            ExpressionKind::BinaryExpression {
+                operator: BinaryOperator::LogicalAnd,
+                left,
+                right,
+            } => {
+                let (mut when_true, _) = self.null_checks(left);
+                when_true.extend(self.null_checks(right).0);
+                (when_true, Vec::new())
+            }
+            ExpressionKind::BinaryExpression {
+                operator: BinaryOperator::LogicalOr,
+                left,
+                right,
+            } => {
+                let (_, mut when_false) = self.null_checks(left);
+                when_false.extend(self.null_checks(right).1);
+                (Vec::new(), when_false)
+            }
+            ExpressionKind::UnaryExpression {
+                operator: UnaryOperator::Not,
+                operand,
+            } => {
+                let (when_true, when_false) = self.null_checks(operand);
+                (when_false, when_true)
+            }
+            _ => Default::default(),
+        }
+    }
+
+    /// The variable `e` names, if it's one a NULL check narrows.
+    fn checked_variable(&self, e: &Expression) -> Option<usize> {
+        let ExpressionKind::IdentifierExpression { .. } = e.kind else {
+            return None;
+        };
+        match self.program.resolutions.get(&e.id) {
+            Some(Resolution::Variable(id)) if self.narrowable(*id) => Some(*id),
+            _ => None,
+        }
+    }
+
+    /// Forgets that the variables assigned anywhere in `parts` of a loop
+    /// aren't NULL, before checking it: the assignment may happen on one
+    /// iteration and the use on the next.
+    fn forget_reassigned<'a>(&mut self, parts: impl IntoIterator<Item = &'a Expression>) {
+        let mut names = HashSet::new();
+        walk(parts, &mut |node| {
+            if let Node::Expression(Expression {
+                kind: ExpressionKind::AssignmentExpression { target, .. },
+                ..
+            }) = node
+                && let ExpressionKind::IdentifierExpression { name } = &target.kind
+            {
+                names.insert(name.clone());
+            }
+        });
+        let variables = &self.program.variables;
+        if let Some(facts) = &mut self.flow {
+            facts
+                .non_null
+                .retain(|id| !names.contains(&variables[*id].name));
+        }
     }
 
     fn push_frame(&mut self, repeats: bool) {
@@ -1400,7 +1622,7 @@ impl Checker {
         }
         match &block.result {
             Some(result) => self.check_expression(result),
-            None if self.assigned.is_none() => Type::Never,
+            None if self.flow.is_none() => Type::Never,
             None => Type::Void,
         }
     }
@@ -1472,7 +1694,7 @@ impl Checker {
                 }
             }
             ExpressionKind::BooleanLiteralExpression { .. } => Type::Bool,
-            ExpressionKind::NullLiteralExpression => Type::void_pointer(),
+            ExpressionKind::NullLiteralExpression => Type::optional_void_pointer(),
             ExpressionKind::LayoutExpression {
                 query,
                 typeinfo,
@@ -1639,8 +1861,11 @@ impl Checker {
                 let (target_type, variable) = self.check_place(target, operator.is_some());
                 let value_type = self.check_expression(value);
 
-                match operator {
-                    None => self.coerce(&value_type, &target_type, value.position),
+                let stored = match operator {
+                    None => {
+                        self.coerce_expression(value, &value_type, &target_type);
+                        value_type
+                    }
                     Some(operator) => {
                         let result = self.binary_result(
                             *operator,
@@ -1651,11 +1876,13 @@ impl Checker {
                             position,
                         );
                         self.coerce(&result, &target_type, value.position);
+                        result
                     }
-                }
+                };
 
                 if let Some(id) = variable {
                     self.mark_assigned(id);
+                    self.track_null(id, &stored);
                 }
                 Type::Void
             }
@@ -1679,7 +1906,23 @@ impl Checker {
                 right,
             } => {
                 let left_type = self.check_expression(left);
-                let right_type = self.check_expression(right);
+                let right_type = match operator {
+                    // The right side only runs if the left is true (or false,
+                    // for `||`), so `p != NULL && *p == 0` is fine
+                    BinaryOperator::LogicalAnd | BinaryOperator::LogicalOr => {
+                        let (when_true, when_false) = self.null_checks(left);
+                        let skipped = self.flow.clone();
+                        let checked = match operator {
+                            BinaryOperator::LogicalAnd => when_true,
+                            _ => when_false,
+                        };
+                        assume_non_null(&mut self.flow, &checked);
+                        let ty = self.check_expression(right);
+                        self.flow = meet(skipped, self.flow.take());
+                        ty
+                    }
+                    _ => self.check_expression(right),
+                };
                 self.binary_result(
                     *operator,
                     &left_type,
@@ -1706,6 +1949,10 @@ impl Checker {
                 match strip_references(target_type) {
                     Type::Array { element, .. } | Type::Pointer(element) => *element,
                     Type::Unknown => Type::Unknown,
+                    other @ Type::Optional(_) => {
+                        self.maybe_null_use("index into", &other, position);
+                        Type::Unknown
+                    }
                     other => {
                         let name = self.type_name(&other);
                         self.error(CheckErrorKind::NotIndexable(name), position);
@@ -1722,6 +1969,10 @@ impl Checker {
                         .find(|(name, _)| name == member)
                         .map(|(_, ty)| ty.clone()),
                     Type::Unknown => return Type::Unknown,
+                    Type::Optional(_) => {
+                        self.maybe_null_use("access fields of", &target_type, position);
+                        return Type::Unknown;
+                    }
                     _ => None,
                 };
 
@@ -1742,19 +1993,22 @@ impl Checker {
                 otherwise,
             } => {
                 self.check_condition(condition);
+                let (when_true, when_false) = self.null_checks(condition);
 
-                let before = self.assigned.clone();
+                let before = self.flow.clone();
+                assume_non_null(&mut self.flow, &when_true);
                 let then_type = self.check_block(then);
-                let after_then = std::mem::replace(&mut self.assigned, before);
+                let after_then = std::mem::replace(&mut self.flow, before);
+                assume_non_null(&mut self.flow, &when_false);
 
                 match otherwise {
                     Some(otherwise) => {
                         let otherwise_type = self.check_expression(otherwise);
-                        self.assigned = meet(after_then, self.assigned.take());
+                        self.flow = meet(after_then, self.flow.take());
                         self.join_branches(then_type, otherwise_type)
                     }
                     None => {
-                        self.assigned = meet(after_then, self.assigned.take());
+                        self.flow = meet(after_then, self.flow.take());
                         Type::Void
                     }
                 }
@@ -1768,24 +2022,32 @@ impl Checker {
                 Type::Void
             }
             ExpressionKind::WhileExpression { condition, body } => {
+                self.forget_reassigned(
+                    std::iter::once(&**condition).chain(block_expressions(body)),
+                );
                 self.check_condition(condition);
+                let (when_true, when_false) = self.null_checks(condition);
 
                 // The body may not run at all
-                let before = self.assigned.clone();
+                let before = self.flow.clone();
+                assume_non_null(&mut self.flow, &when_true);
                 self.push_frame(true);
                 self.check_block(body);
-                self.pop_frame();
-                self.assigned = before;
+                let frame = self.pop_frame();
+                self.flow = before;
+                assume_non_null(&mut self.flow, &when_false);
+                self.flow = meet(self.flow.take(), frame.breaks);
                 Type::Void
             }
             ExpressionKind::LoopExpression { body } => {
+                self.forget_reassigned(block_expressions(body));
                 self.push_frame(true);
                 self.check_block(body);
                 let frame = self.pop_frame();
 
                 // The only way out is a `break`
-                self.assigned = frame.breaks;
-                if self.assigned.is_none() {
+                self.flow = frame.breaks;
+                if self.flow.is_none() {
                     Type::Never
                 } else {
                     Type::Void
@@ -1794,15 +2056,20 @@ impl Checker {
             ExpressionKind::DoExpression { body, condition } => {
                 // Only `do ... while` repeats, so a bare `do` can be left with
                 // `break` but not continued
+                if condition.is_some() {
+                    self.forget_reassigned(block_expressions(body).chain(condition.as_deref()));
+                }
                 self.push_frame(condition.is_some());
                 self.check_block(body);
                 let frame = self.pop_frame();
 
                 if let Some(condition) = condition {
-                    self.assigned = meet(self.assigned.take(), frame.continues);
+                    self.flow = meet(self.flow.take(), frame.continues);
                     self.check_condition(condition);
+                    let (_, when_false) = self.null_checks(condition);
+                    assume_non_null(&mut self.flow, &when_false);
                 }
-                self.assigned = meet(self.assigned.take(), frame.breaks);
+                self.flow = meet(self.flow.take(), frame.breaks);
                 Type::Void
             }
             ExpressionKind::ForExpression {
@@ -1821,7 +2088,8 @@ impl Checker {
                 };
 
                 // The body may not run at all
-                let before = self.assigned.clone();
+                self.forget_reassigned(block_expressions(body));
+                let before = self.flow.clone();
                 self.with_scope(|checker| {
                     let variable = checker.declare_variable(binding, item, false, true, position);
                     checker.program.declarations.insert(id, variable);
@@ -1829,7 +2097,7 @@ impl Checker {
                     checker.check_block_contents(body);
                     checker.pop_frame();
                 });
-                self.assigned = before;
+                self.flow = before;
                 Type::Void
             }
             ExpressionKind::ForClauseExpression {
@@ -1842,13 +2110,25 @@ impl Checker {
                 if let Some(init) = init {
                     checker.check_expression(init);
                 }
-                if let Some(condition) = condition {
-                    checker.check_condition(condition);
-                }
+                checker.forget_reassigned(
+                    [condition, step, each]
+                        .into_iter()
+                        .filter_map(Option::as_deref)
+                        .chain(block_expressions(body)),
+                );
+                let (when_true, when_false) = match condition {
+                    Some(condition) => {
+                        checker.check_condition(condition);
+                        checker.null_checks(condition)
+                    }
+                    None => Default::default(),
+                };
 
                 // Leaving the loop happens when the condition fails, which may
                 // be before the body ever runs
-                let after_condition = checker.assigned.clone();
+                let mut after_condition = checker.flow.clone();
+                assume_non_null(&mut after_condition, &when_false);
+                assume_non_null(&mut checker.flow, &when_true);
                 checker.push_frame(true);
 
                 checker.with_scope(|checker| {
@@ -1859,17 +2139,17 @@ impl Checker {
                 });
 
                 let frame = checker.pop_frame();
-                checker.assigned = meet(checker.assigned.take(), frame.continues);
+                checker.flow = meet(checker.flow.take(), frame.continues);
                 if let Some(step) = step {
                     checker.check_expression(step);
                 }
 
                 // Without a condition, only `break` leaves the loop
-                checker.assigned = match condition {
-                    Some(_) => after_condition,
+                checker.flow = match condition {
+                    Some(_) => meet(after_condition, frame.breaks),
                     None => frame.breaks,
                 };
-                if checker.assigned.is_none() {
+                if checker.flow.is_none() {
                     Type::Never
                 } else {
                     Type::Void
@@ -1877,7 +2157,9 @@ impl Checker {
             }),
             ExpressionKind::IncrementExpression { target, decrement } => {
                 let (ty, _) = self.check_place(target, true);
-                if !ty.is_integer() && ty.element().is_none() && ty != Type::Unknown {
+                if let Type::Optional(_) = ty {
+                    self.maybe_null_use("step", &ty, position);
+                } else if !ty.is_integer() && ty.element().is_none() && ty != Type::Unknown {
                     self.error(
                         CheckErrorKind::InvalidOperand {
                             operator: if *decrement { "--" } else { "++" },
@@ -1890,7 +2172,7 @@ impl Checker {
             }
             ExpressionKind::ReturnExpression { value } => {
                 self.check_return(value.as_deref(), position);
-                self.assigned = None;
+                self.flow = None;
                 Type::Never
             }
             ExpressionKind::YieldExpression { value } => {
@@ -1909,7 +2191,7 @@ impl Checker {
                 Type::Void
             }
             ExpressionKind::BreakExpression => {
-                let assigned = self.assigned.take();
+                let assigned = self.flow.take();
                 match self.context.frames.last_mut() {
                     Some(frame) => frame.breaks = meet(frame.breaks.take(), assigned),
                     None => self.misplaced(Construct::Break, position),
@@ -1917,7 +2199,7 @@ impl Checker {
                 Type::Never
             }
             ExpressionKind::ContinueExpression => {
-                let assigned = self.assigned.take();
+                let assigned = self.flow.take();
                 match self
                     .context
                     .frames
@@ -1943,6 +2225,16 @@ impl Checker {
         match (&a, &b) {
             (Type::Never, _) => b,
             (_, Type::Never) => a,
+            // `if (c) { p } else { NULL }` may be NULL, but still points to
+            // what `p` does
+            (ty, null) | (null, ty)
+                if null.is_optional_void_pointer()
+                    && !ty.is_optional_void_pointer()
+                    && (ty.can_be_optional() || matches!(ty, Type::Optional(_))) =>
+            {
+                let inner = ty.non_null().unwrap_or_else(|| ty.clone());
+                Type::Optional(Box::new(inner))
+            }
             _ if a.is_numeric() && b.is_numeric() => common_numeric(&a, &b).unwrap_or(Type::Void),
             _ if self.assignable(&a, &b) => b,
             _ if self.assignable(&b, &a) => a,
@@ -1983,7 +2275,7 @@ impl Checker {
 
                 match declared {
                     Some(declared) => {
-                        self.coerce(&found, &declared, value.position);
+                        self.coerce_expression(value, &found, &declared);
                         declared
                     }
                     None => match found {
@@ -2016,6 +2308,12 @@ impl Checker {
         self.bind_variable(variable, position);
         if value.is_some() || initialized {
             self.mark_assigned(variable);
+        }
+        if let Some(found) = value
+            .and_then(|value| self.program.types.get(&value.id))
+            .cloned()
+        {
+            self.track_null(variable, &found);
         }
     }
 
@@ -2074,9 +2372,13 @@ impl Checker {
                                 target.position,
                             );
                         }
+                        // `p += 1` reads `p`, which may have been checked
+                        // against NULL
                         if read {
-                            self.read_variable(name, &variable, target.position);
-                        } else if !self.check_capture(name, &variable, target.position) {
+                            let ty = self.read_variable(name, &variable, target.position);
+                            return (ty, Some(variable.id));
+                        }
+                        if !self.check_capture(name, &variable, target.position) {
                             return (variable.ty, None);
                         }
                         (variable.ty, Some(variable.id))
@@ -2129,6 +2431,22 @@ impl Checker {
             && let Some(result) = self.pointer_arithmetic(operator, left, right, id)
         {
             return result;
+        }
+        // `p + 1` on a `?*T`
+        if matches!(operator, B::Add | B::Sub) {
+            let checked = |ty: &Type| ty.non_null().unwrap_or_else(|| ty.clone());
+            let nullable = [left, right]
+                .into_iter()
+                .find(|ty| matches!(ty, Type::Optional(_)));
+            if let Some(nullable) = nullable
+                && self
+                    .pointer_arithmetic(operator, &checked(left), &checked(right), id)
+                    .is_some()
+            {
+                self.program.pointer_arithmetic.remove(&id);
+                self.maybe_null_use("step", nullable, position);
+                return Type::Unknown;
+            }
         }
 
         // The type both operands are converted to
@@ -2221,6 +2539,7 @@ impl Checker {
             match inner {
                 TypeInfo::NamedType { name } => break name,
                 TypeInfo::PointerType { pointee: next }
+                | TypeInfo::OptionalType { inner: next }
                 | TypeInfo::ReferenceType { referent: next }
                 | TypeInfo::IteratorType { item: next }
                 | TypeInfo::ArrayType { element: next, .. } => inner = next,
@@ -2251,6 +2570,10 @@ impl Checker {
             (UnaryOperator::Neg, Type::Int(int)) if int.signed => Some(Type::Int(int)),
             (UnaryOperator::Not, Type::Bool) => Some(Type::Bool),
             (UnaryOperator::Deref, Type::Pointer(inner) | Type::Reference(inner)) => Some(*inner),
+            (UnaryOperator::Deref, Type::Optional(_)) => {
+                self.maybe_null_use("dereference", &operand, position);
+                Some(Type::Unknown)
+            }
             (UnaryOperator::AddressOf, ty) => Some(Type::Reference(Box::new(ty.concrete()))),
             _ => None,
         };
@@ -2381,6 +2704,7 @@ impl Checker {
             | Type::UntypedInt(_)
             | Type::UntypedFloat
             | Type::Pointer(_)
+            | Type::Optional(_)
             | Type::Reference(_)
             | Type::Array { .. }
             | Type::Unknown => true,
@@ -2466,11 +2790,12 @@ impl Checker {
                 return_type: function.return_type.clone(),
                 yield_type,
                 depth: self.function_depth() + 1,
+                address_taken: address_taken(body),
             }),
             ..Context::default()
         };
         let outer_context = std::mem::replace(&mut self.context, context);
-        let outer_assigned = self.assigned.replace(HashSet::new());
+        let outer_flow = self.flow.replace(Facts::default());
         let mut path = function.path.clone();
         path.push(name.to_owned());
         let outer_path = std::mem::replace(&mut self.function_path, path);
@@ -2487,7 +2812,7 @@ impl Checker {
             checker.program.functions[id].param_variables = variables;
 
             let result = checker.check_block_contents(body);
-            let reachable_end = checker.assigned.is_some();
+            let reachable_end = checker.flow.is_some();
 
             match (&function.return_type, &body.result) {
                 _ if generator => {}
@@ -2508,7 +2833,7 @@ impl Checker {
         });
 
         self.context = outer_context;
-        self.assigned = outer_assigned;
+        self.flow = outer_flow;
         self.function_path = outer_path;
     }
 
@@ -2560,12 +2885,12 @@ impl Checker {
         // Which case runs isn't known, so each starts from the state before
         // the switch. That ignores what a case falling through has assigned,
         // which can only make the result more cautious.
-        let before = self.assigned.clone();
-        let mut after: Assigned = None;
+        let before = self.flow.clone();
+        let mut after: Flow = None;
         self.push_frame(false);
 
         for (index, case) in cases.iter().enumerate() {
-            self.assigned = before.clone();
+            self.flow = before.clone();
 
             self.with_scope(|checker| {
                 let mut bindings = Vec::new();
@@ -2586,21 +2911,21 @@ impl Checker {
                 checker.check_block_contents(&case.body);
             });
 
-            after = meet(after, self.assigned.take());
+            after = meet(after, self.flow.take());
         }
 
         match default {
             Some(default) => {
-                self.assigned = before;
+                self.flow = before;
                 self.check_block(default);
-                after = meet(after, self.assigned.take());
+                after = meet(after, self.flow.take());
             }
             // No case may match at all
             None => after = meet(after, before),
         }
 
         let frame = self.pop_frame();
-        self.assigned = meet(after, frame.breaks);
+        self.flow = meet(after, frame.breaks);
     }
 
     // -------------------------------------------------------------------------
@@ -2851,9 +3176,12 @@ fn local_namespaces(items: &[&Expression], path: &mut Vec<String>, found: &mut H
     }
 }
 
-/// The type two pointers are compared as, if they can be: `*T` or `T[?]`, of
-/// the same type or with either a `*void`, like `p == NULL`.
+/// The type two pointers are compared as, if they can be: `*T` or `T[?]`
+/// of the same type, or either with a `*void`, like `p == NULL`. Whether
+/// either may be NULL doesn't matter.
 fn pointer_comparison(left: &Type, right: &Type) -> Option<Type> {
+    let checked = |ty: &Type| ty.non_null().unwrap_or_else(|| ty.clone());
+    let (left, right) = (&checked(left), &checked(right));
     let pointer = |ty: &Type| matches!(ty, Type::Pointer(_) | Type::Array { size: None, .. });
     if !pointer(left) || !pointer(right) {
         return None;
@@ -2865,6 +3193,27 @@ fn pointer_comparison(left: &Type, right: &Type) -> Option<Type> {
     } else {
         None
     }
+}
+
+/// The names of the variables whose address is taken with `&name` in
+/// `body`.
+fn address_taken(body: &Block) -> HashSet<String> {
+    let mut names = HashSet::new();
+    walk(block_expressions(body), &mut |node| {
+        if let Node::Expression(Expression {
+            kind:
+                ExpressionKind::UnaryExpression {
+                    operator: UnaryOperator::AddressOf,
+                    operand,
+                },
+            ..
+        }) = node
+            && let ExpressionKind::IdentifierExpression { name } = &operand.kind
+        {
+            names.insert(name.clone());
+        }
+    });
+    names
 }
 
 fn is_void(typeinfo: &TypeInfo) -> bool {

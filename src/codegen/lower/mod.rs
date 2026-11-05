@@ -269,7 +269,9 @@ impl<'a> Lowerer<'a> {
                 EnumLayout::Plain(tag) => tag.clone(),
                 EnumLayout::Tagged { name, .. } => IrType::Named(name.clone()),
             },
-            Type::Pointer(_) | Type::Reference(_) | Type::Iterator(_) => IrType::Ptr,
+            Type::Pointer(_) | Type::Optional(_) | Type::Reference(_) | Type::Iterator(_) => {
+                IrType::Ptr
+            }
             Type::Array {
                 element,
                 size: Some(size),

@@ -68,25 +68,25 @@ namespace std::str {
     /// @arg {text} the string to search
     /// @arg {c} the character to find
     /// @returns a pointer to it, or null if it's not there
-    pub extern "C" fn strchr(text: u8[?], c: s32) -> u8[?];
+    pub extern "C" fn strchr(text: u8[?], c: s32) -> ?u8[?];
 
     /// Finds the last occurrence of a character.
     /// @arg {text} the string to search
     /// @arg {c} the character to find
     /// @returns a pointer to it, or null if it's not there
-    pub extern "C" fn strrchr(text: u8[?], c: s32) -> u8[?];
+    pub extern "C" fn strrchr(text: u8[?], c: s32) -> ?u8[?];
 
     /// Finds the first occurrence of a string.
     /// @arg {text} the string to search
     /// @arg {needle} the string to find
     /// @returns a pointer to it, or null if it's not there
-    pub extern "C" fn strstr(text: u8[?], needle: u8[?]) -> u8[?];
+    pub extern "C" fn strstr(text: u8[?], needle: u8[?]) -> ?u8[?];
 
     /// Finds the first of any of some characters.
     /// @arg {text} the string to search
     /// @arg {characters} the characters to find
     /// @returns a pointer to it, or null if none are there
-    pub extern "C" fn strpbrk(text: u8[?], characters: u8[?]) -> u8[?];
+    pub extern "C" fn strpbrk(text: u8[?], characters: u8[?]) -> ?u8[?];
 
     /// Measures the start of a string made only of some characters.
     /// @arg {text} the string
@@ -104,18 +104,18 @@ namespace std::str {
     /// @arg {text} the string to split, or null to continue the last one
     /// @arg {separators} the characters between tokens
     /// @returns the next token, or null when there are none left
-    pub extern "C" fn strtok(text: u8[?], separators: u8[?]) -> u8[?];
+    pub extern "C" fn strtok(text: ?u8[?], separators: u8[?]) -> ?u8[?];
 
     /// Copies a string into newly allocated memory, to be freed with `std::mem::free`.
     /// @arg {text} the string
     /// @returns the copy, or null on error
-    pub extern "C" fn strdup(text: u8[?]) -> u8[?];
+    pub extern "C" fn strdup(text: u8[?]) -> ?u8[?];
 
     /// Copies at most `limit` bytes of a string into newly allocated memory.
     /// @arg {text} the string
     /// @arg {limit} the most bytes to copy
     /// @returns the copy, or null on error
-    pub extern "C" fn strndup(text: u8[?], limit: usize) -> u8[?];
+    pub extern "C" fn strndup(text: u8[?], limit: usize) -> ?u8[?];
 
     /// Describes an error number.
     /// @arg {error} an error number, like `errno`'s
@@ -147,38 +147,38 @@ namespace std::str {
     /// @arg {end} where to store a pointer past the number, or null
     /// @arg {base} 2 to 36, or 0 to read a 0x or 0 prefix
     /// @returns the number, clamped to the range of `s64`
-    pub extern "C" fn strtol(text: u8[?], end: *void, base: s32) -> s64;
+    pub extern "C" fn strtol(text: u8[?], end: ?*void, base: s32) -> s64;
 
     /// Parses an integer in a base.
     /// @arg {text} the string
     /// @arg {end} where to store a pointer past the number, or null
     /// @arg {base} 2 to 36, or 0 to read a 0x or 0 prefix
     /// @returns the number, clamped to the range of `s64`
-    pub extern "C" fn strtoll(text: u8[?], end: *void, base: s32) -> s64;
+    pub extern "C" fn strtoll(text: u8[?], end: ?*void, base: s32) -> s64;
 
     /// Parses an unsigned integer in a base.
     /// @arg {text} the string
     /// @arg {end} where to store a pointer past the number, or null
     /// @arg {base} 2 to 36, or 0 to read a 0x or 0 prefix
     /// @returns the number, clamped to the range of `u64`
-    pub extern "C" fn strtoul(text: u8[?], end: *void, base: s32) -> u64;
+    pub extern "C" fn strtoul(text: u8[?], end: ?*void, base: s32) -> u64;
 
     /// Parses an unsigned integer in a base.
     /// @arg {text} the string
     /// @arg {end} where to store a pointer past the number, or null
     /// @arg {base} 2 to 36, or 0 to read a 0x or 0 prefix
     /// @returns the number, clamped to the range of `u64`
-    pub extern "C" fn strtoull(text: u8[?], end: *void, base: s32) -> u64;
+    pub extern "C" fn strtoull(text: u8[?], end: ?*void, base: s32) -> u64;
 
     /// Parses a floating point number.
     /// @arg {text} the string
     /// @arg {end} where to store a pointer past the number, or null
     /// @returns the number
-    pub extern "C" fn strtod(text: u8[?], end: *void) -> f64;
+    pub extern "C" fn strtod(text: u8[?], end: ?*void) -> f64;
 
     /// Parses a floating point number.
     /// @arg {text} the string
     /// @arg {end} where to store a pointer past the number, or null
     /// @returns the number
-    pub extern "C" fn strtof(text: u8[?], end: *void) -> f32;
+    pub extern "C" fn strtof(text: u8[?], end: ?*void) -> f32;
 }

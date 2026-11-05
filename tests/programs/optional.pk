@@ -1,0 +1,29 @@
+import std::io::printf;
+import std::str::{strchr, strtok, strlen};
+import std::mem::{malloc, free};
+
+fn first_word(text: ?u8[?]) -> usize {
+    if (text == NULL) {
+        return 0;
+    }
+    strlen(text)
+}
+
+fn main() -> s32 {
+    let line: u8[32]{0};
+    line[0] = 'a'; line[1] = ','; line[2] = 'b'; line[3] = 'c';
+    let comma = strchr(line, ',');
+    if (comma != NULL) {
+        printf("after comma: %s\n", comma + 1);
+    }
+    let token = strtok(line, ",");
+    while (token != NULL) {
+        printf("token %s (%zu)\n", token, first_word(token));
+        token = strtok(NULL, ",");
+    }
+    printf("%zu %zu\n", first_word("literal"), first_word(NULL));
+    let p: ?*s32 = malloc(4);
+    let q = if (p != NULL) { p } else { NULL };
+    free(q);
+    0
+}

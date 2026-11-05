@@ -150,6 +150,10 @@
         "named": true
       },
       {
+        "type": "optional_type",
+        "named": true
+      },
+      {
         "type": "parenthesized_type",
         "named": true
       },
@@ -1423,6 +1427,21 @@
           }
         ]
       }
+    }
+  },
+  {
+    "type": "optional_type",
+    "named": true,
+    "fields": {},
+    "children": {
+      "multiple": false,
+      "required": true,
+      "types": [
+        {
+          "type": "_type",
+          "named": true
+        }
+      ]
     }
   },
   {

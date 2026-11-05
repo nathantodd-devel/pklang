@@ -8,8 +8,12 @@ import std::str::*;
 import std::time::*;
 
 fn main() -> s32 {
-    // `void *` converts to and from pointers and `T[?]`
-    let numbers: s32[?] = calloc(8, 4);
+    // `void *` converts to and from pointers and `T[?]`, once checked for NULL
+    let memory = calloc(8, 4);
+    if (memory == NULL) {
+        return 1;
+    }
+    let numbers: s32[?] = memory;
     memset(numbers, 0, 32);
     numbers[2] = 7;
     printf("%d %d\n", numbers[0], numbers[2]);
@@ -20,6 +24,9 @@ fn main() -> s32 {
     strcpy(name, "hello");
     strcat(name, " libc");
     let copy = strdup(name);
+    if (copy == NULL) {
+        return 1;
+    }
     printf("%s %lu %d %d\n", copy, strlen(name), strcmp(copy, name), toupper(97));
     free(copy);
 

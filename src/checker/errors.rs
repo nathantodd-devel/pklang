@@ -120,6 +120,21 @@ pub enum CheckErrorKind {
         value: String,
         expected: String,
     },
+    /// A `?T` used where a `T` is wanted, without being checked against
+    /// NULL first.
+    MaybeNull {
+        expected: String,
+        found: String,
+    },
+    /// `NULL` where a `*T` or `T[?]` is wanted, which can't be NULL.
+    NullForNonNull(String),
+    /// `?T` where `T` isn't a pointer or `T[?]`.
+    CannotBeOptional(String),
+    /// Dereferencing, indexing or stepping a `?T`, as in `*p` or `p.x`.
+    MaybeNullUse {
+        action: &'static str,
+        found: String,
+    },
     InvalidOperands {
         operator: &'static str,
         left: String,
@@ -298,6 +313,22 @@ impl fmt::Display for CheckErrorKind {
             Self::LiteralOutOfRange { value, expected } => {
                 write!(f, "{value} does not fit in '{expected}'")
             }
+            Self::MaybeNull { expected, found } => write!(
+                f,
+                "Expected '{expected}', found '{found}', which may be NULL; check it with '!= NULL' first, or use 'as {expected}' if it can't be"
+            ),
+            Self::NullForNonNull(expected) => write!(
+                f,
+                "'{expected}' cannot be NULL; write '?{expected}' for one that may be"
+            ),
+            Self::CannotBeOptional(found) => write!(
+                f,
+                "'{found}' cannot be optional; only pointers and 'T[?]' can be NULL"
+            ),
+            Self::MaybeNullUse { action, found } => write!(
+                f,
+                "Cannot {action} '{found}', which may be NULL; check it with '!= NULL' first"
+            ),
             Self::InvalidOperands {
                 operator,
                 left,

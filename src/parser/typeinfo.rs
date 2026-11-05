@@ -11,6 +11,9 @@ pub enum TypeInfo {
     NamedType { name: String },
     /// `*T`
     PointerType { pointee: Box<TypeInfo> },
+    /// `?T`: a `*T` or `T[?]` that may be NULL. Like `iter`, it takes the
+    /// whole type to its right, so `?u8[?]` is an optional `u8[?]`.
+    OptionalType { inner: Box<TypeInfo> },
     /// `&T`
     ReferenceType { referent: Box<TypeInfo> },
     /// `iter T`: what a generator returns. It takes the whole type to its
@@ -30,6 +33,7 @@ impl fmt::Display for TypeInfo {
         match self {
             Self::NamedType { name } => f.write_str(name),
             Self::PointerType { pointee } => write!(f, "*{pointee}"),
+            Self::OptionalType { inner } => write!(f, "?{inner}"),
             Self::ReferenceType { referent } => write!(f, "&{referent}"),
             Self::IteratorType { item } => write!(f, "iter {item}"),
             Self::ArrayType { .. } => {
@@ -48,7 +52,13 @@ impl fmt::Display for TypeInfo {
                     }
                     element = inner;
                 }
-                write!(f, "{element}{dimensions}")
+                // `(?*u8)[4]` is an array of optional pointers
+                match element {
+                    Self::OptionalType { .. } | Self::IteratorType { .. } => {
+                        write!(f, "({element}){dimensions}")
+                    }
+                    _ => write!(f, "{element}{dimensions}"),
+                }
             }
         }
     }

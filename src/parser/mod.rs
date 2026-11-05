@@ -1389,7 +1389,9 @@ impl Parser {
     /// than array suffixes, so `*u8[4]` is an array of four pointers; write
     /// `*(u8[4])` for a pointer to an array. An array initializer (`u8[4]{0}`)
     /// is only accepted where `allow_initializer` is set, since after a return
-    /// type the `{` begins the function body.
+    /// type the `{` begins the function body. A leading `?` makes a pointer or
+    /// `T[?]` optional (it may be NULL), and like `iter` takes the whole type
+    /// to its right: `?*u8`, `?u8[?]`, and `(?*u8)[4]` for an array of them.
     pub fn parse_type(&mut self, allow_initializer: bool) -> ParseResult<TypeInfo> {
         let mut typeinfo = self.parse_prefixed_type()?;
 
@@ -1428,6 +1430,11 @@ impl Parser {
         if self.eat_keyword(Keyword::Iter) {
             return Ok(TypeInfo::IteratorType {
                 item: Box::new(self.parse_type(false)?),
+            });
+        }
+        if self.eat(Punctuation::Question) {
+            return Ok(TypeInfo::OptionalType {
+                inner: Box::new(self.parse_type(false)?),
             });
         }
         if self.eat(Punctuation::Star) {

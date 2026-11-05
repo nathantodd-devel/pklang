@@ -15,12 +15,12 @@ namespace std::process {
     /// Runs a shell command and waits for it.
     /// @arg {command} a shell command, or null to check for a shell
     /// @returns its wait status, or -1 on error
-    pub extern "C" fn system(command: u8[?]) -> s32;
+    pub extern "C" fn system(command: ?u8[?]) -> s32;
 
     /// Gets an environment variable.
     /// @arg {name} the variable's name
     /// @returns its value, or null if it isn't set
-    pub extern "C" fn getenv(name: u8[?]) -> u8[?];
+    pub extern "C" fn getenv(name: u8[?]) -> ?u8[?];
 
     /// Sets an environment variable.
     /// @arg {name} the variable's name

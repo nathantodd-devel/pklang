@@ -27,7 +27,7 @@ namespace std::fs {
     /// @arg {buffer} where to store the path
     /// @arg {size} the size of `buffer`
     /// @returns `buffer`, or null on error
-    pub extern "C" fn getcwd(buffer: u8[?], size: usize) -> u8[?];
+    pub extern "C" fn getcwd(buffer: u8[?], size: usize) -> ?u8[?];
 
     /// Changes the current working directory.
     /// @arg {path} the directory

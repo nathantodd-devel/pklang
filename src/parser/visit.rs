@@ -29,6 +29,7 @@ fn walk_type<'a>(typeinfo: &'a TypeInfo, visit: &mut impl FnMut(Node<'a>)) {
     match typeinfo {
         TypeInfo::NamedType { .. } => {}
         TypeInfo::PointerType { pointee: inner }
+        | TypeInfo::OptionalType { inner }
         | TypeInfo::ReferenceType { referent: inner }
         | TypeInfo::IteratorType { item: inner } => walk_type(inner, visit),
         TypeInfo::ArrayType {

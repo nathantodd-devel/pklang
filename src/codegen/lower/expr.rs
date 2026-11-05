@@ -61,13 +61,20 @@ impl<'a> Lowerer<'a> {
 
     /// Lowers `e` and converts it to `want`.
     pub(super) fn expr_as(&mut self, e: &'a Expression, want: &Type) -> Typed {
+        // A `?T` is stored as a `T`, so a value that isn't optional itself
+        // converts as it would to `T`
+        if let Some(inner) = want.non_null()
+            && !matches!(self.natural(e, None), Type::Optional(_))
+        {
+            return self.expr_as(e, &inner);
+        }
         let from = self.natural(e, Some(want));
 
         // An array passed where its size is unknown is a pointer to it
         if let (Type::Array { size: None, .. }, Type::Array { size: Some(_), .. }) = (want, &from) {
             return Typed::ptr(self.place(e));
         }
-        if want.is_void_pointer() {
+        if want.is_void_pointer() || want.is_optional_void_pointer() {
             if let Type::Array { size: Some(_), .. } = from {
                 return Typed::ptr(self.place(e));
             }
@@ -791,8 +798,12 @@ impl<'a> Lowerer<'a> {
                 let from = IntType::new(true, bits as u8);
                 self.resize_int(value, from, int_bits(*to))
             }
-            (Type::Pointer(_), Type::Int(_)) => self.cast(CastOp::PtrToInt, value, to_ir),
-            (Type::Int(_), Type::Pointer(_)) => self.cast(CastOp::IntToPtr, value, to_ir),
+            (Type::Pointer(_) | Type::Optional(_), Type::Int(_)) => {
+                self.cast(CastOp::PtrToInt, value, to_ir)
+            }
+            (Type::Int(_), Type::Pointer(_) | Type::Optional(_)) => {
+                self.cast(CastOp::IntToPtr, value, to_ir)
+            }
             _ => self.convert(value, from, to),
         }
     }

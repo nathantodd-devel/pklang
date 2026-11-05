@@ -185,6 +185,7 @@ module.exports = grammar({
         $._type_identifier,
         $.scoped_type_identifier,
         $.pointer_type,
+        $.optional_type,
         $.reference_type,
         $.iterator_type,
         $.array_type,
@@ -204,6 +205,10 @@ module.exports = grammar({
       ),
 
     pointer_type: ($) => prec.right(seq('*', $._type)),
+
+    // `?*T` or `?T[?]` may be NULL. Like `iter`, it takes the whole type to
+    // its right.
+    optional_type: ($) => prec.right(seq('?', $._type)),
 
     reference_type: ($) => prec.right(seq(choice('&', '&&'), $._type)),
 

@@ -4,7 +4,7 @@ namespace std::time {
     /// Gets the current calendar time.
     /// @arg {result} where to also store the time, or null
     /// @returns the seconds since 1970-01-01 UTC, or -1 on error
-    pub extern "C" fn time(result: *void) -> s64;
+    pub extern "C" fn time(result: ?*void) -> s64;
 
     /// Gets the processor time this program has used.
     /// @returns the time in units of CLOCKS_PER_SEC (1000000 on Linux), or -1

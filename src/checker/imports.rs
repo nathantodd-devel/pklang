@@ -398,6 +398,7 @@ impl Checker {
             Type::Struct(id) => Type::Struct(self.import_struct(from, *id)),
             Type::Enum(id) => Type::Enum(self.import_enum(from, *id)),
             Type::Pointer(inner) => Type::Pointer(Box::new(self.import_type(from, inner))),
+            Type::Optional(inner) => Type::Optional(Box::new(self.import_type(from, inner))),
             Type::Reference(inner) => Type::Reference(Box::new(self.import_type(from, inner))),
             Type::Iterator(item) => Type::Iterator(Box::new(self.import_type(from, item))),
             Type::Array { element, size } => Type::Array {

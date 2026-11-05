@@ -1,5 +1,5 @@
 import std::io::{printf, dprintf};
-import std::mem::{malloc, realloc};
+import std::mem::{malloc, realloc, free};
 
 fn iternts(src: u8[?]) -> iter u8 {
     let i = 0;
@@ -30,9 +30,17 @@ struct BigInt {
     cap: usize,
 }
 
-fn new_BigInt(src: u64) -> *BigInt {
-    let buffer: *BigInt  = malloc(sizeof(BigInt));
-    buffer.parts = malloc(sizeof(u64) * 16);
+fn new_BigInt(src: u64) -> ?*BigInt {
+    let buffer: ?*BigInt = malloc(sizeof(BigInt));
+    if (buffer == NULL) {
+        return NULL;
+    }
+    let parts = malloc(sizeof(u64) * 16);
+    if (parts == NULL) {
+        free(buffer);
+        return NULL;
+    }
+    buffer.parts = parts;
     buffer.len = 1;
     buffer.cap = 16;
     buffer.parts[0] = src;
@@ -42,7 +50,7 @@ fn new_BigInt(src: u64) -> *BigInt {
 
 fn push_BigInt(self: *BigInt, val: u64) -> s32 {
     if (self.len >= self.cap) {
-        let new_ptr: u64[?] = realloc(self.parts, self.cap * 2 * 8);
+        let new_ptr = realloc(self.parts, self.cap * 2 * 8);
         if (new_ptr == NULL) {
             dprintf(2, "Failed to realloc");
             return -1;

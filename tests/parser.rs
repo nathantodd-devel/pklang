@@ -193,6 +193,7 @@ fn type_sexpr(typeinfo: &TypeInfo) -> String {
     match typeinfo {
         TypeInfo::NamedType { name } => name.clone(),
         TypeInfo::PointerType { pointee } => format!("*{}", type_sexpr(pointee)),
+        TypeInfo::OptionalType { inner } => format!("?{}", type_sexpr(inner)),
         TypeInfo::ReferenceType { referent } => format!("&{}", type_sexpr(referent)),
         TypeInfo::IteratorType { item } => format!("iter {}", type_sexpr(item)),
         TypeInfo::ArrayType { initializer, .. } => {
@@ -1467,4 +1468,34 @@ fn layout_queries_keep_each_reading() {
         errors("fn f() { sizeof(1 +); }"),
         ["stdin:1:20: Expected expression, but got ')'"]
     );
+}
+
+#[test]
+fn optional_takes_the_whole_type() {
+    // Like `iter`, `?` covers everything to its right
+    let type_of = |source: &str| {
+        let ast = ok(source);
+        let ExpressionKind::LetExpression {
+            typeinfo: Some(typeinfo),
+            ..
+        } = &ast[0].kind
+        else {
+            panic!("expected a typed let, got {:?}", ast[0].kind);
+        };
+        typeinfo.to_string()
+    };
+    assert_eq!(type_of("let a: ?*void;"), "?*void");
+    assert_eq!(type_of("let a: ?u8[?];"), "?u8[?]");
+    assert_eq!(type_of("let a: ?*u8[?];"), "?*u8[?]");
+    // An array of optional pointers needs parentheses, and prints with them
+    assert_eq!(type_of("let a: (?*u8)[4];"), "(?*u8)[4]");
+    let ast = ok("let a: ?u8[?];");
+    let ExpressionKind::LetExpression {
+        typeinfo: Some(TypeInfo::OptionalType { inner }),
+        ..
+    } = &ast[0].kind
+    else {
+        panic!("expected an optional type, got {:?}", ast[0].kind);
+    };
+    assert!(matches!(**inner, TypeInfo::ArrayType { size: None, .. }));
 }

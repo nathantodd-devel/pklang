@@ -890,8 +890,10 @@ fn builtin_function_signatures() {
 fn void_pointers() {
     ok(
         "import std::mem::{malloc, free, memcpy}; import std::time::time;
-        fn f(p: &s32) { let a: *s32 = malloc(4); let b: u8[?] = malloc(8);
-                        let buffer: u8[4]{0}; memcpy(buffer, p, 4); memcpy(a, b, 4);
+        fn f(p: &s32) { let a: ?*s32 = malloc(4); let b = malloc(8);
+                        if (a == NULL || b == NULL) { return; }
+                        let c: u8[?] = b;
+                        let buffer: u8[4]{0}; memcpy(buffer, p, 4); memcpy(a, c, 4);
                         free(a); free(b); let t: s64 = time(0); }",
     );
     ok(
@@ -902,9 +904,9 @@ fn void_pointers() {
             "import std::mem::{malloc, free}; fn f() { let x: s32 = malloc(4); free(1); free(2.0); }"
         ),
         [
-            "Expected 's32', found '*void'",
-            "Expected '*void', found 'integer'",
-            "Expected '*void', found 'float'"
+            "Expected 's32', found '?*void'",
+            "Expected '?*void', found 'integer'",
+            "Expected '?*void', found 'float'"
         ]
     );
 }
@@ -1373,9 +1375,9 @@ fn the_standard_library_is_always_loaded() {
 
 #[test]
 fn null() {
-    ok("let global: *s32 = NULL;
+    ok("let global: ?*s32 = NULL;
         fn f(p: *s32, text: u8[?], any: *void) -> bool {
-            let q: *u8 = NULL; let r: u8[?] = NULL;
+            let q: ?*u8 = NULL; let r: ?u8[?] = NULL;
             p == NULL && NULL != text && any == NULL && q == NULL && r != NULL && p == global
         }");
     assert_eq!(
@@ -1383,11 +1385,136 @@ fn null() {
             "fn f(p: *s32, q: *u8, r: &s32) { let a: s32 = NULL; let b: &s32 = NULL; p == q; r == NULL; }"
         ),
         [
-            "Expected 's32', found '*void'",
-            "Expected '&s32', found '*void'",
+            "Expected 's32', found '?*void'",
+            "Expected '&s32', found '?*void'",
             "Cannot apply '==' to '*s32' and '*u8'",
-            "Cannot apply '==' to '&s32' and '*void'"
+            "Cannot apply '==' to '&s32' and '?*void'"
         ]
+    );
+}
+
+#[test]
+fn optional_pointers() {
+    // A `*T` (or anything that converts to one) is a `?*T`, and casting
+    // asserts that a `?*T` isn't NULL
+    ok("struct Node { value: s32, next: ?*Node }
+        fn f(p: *s32, r: &s32, any: ?*void) {
+            let a: ?*s32 = p; let b: ?*s32 = r; let c: ?*s32 = any; let d: ?*void = a;
+            let e: *s32 = any as *s32; let n = a as usize; let g: ?*s32 = n as ?*s32;
+            let node = Node { value: 1, next: NULL };
+            let h: ?*s32 = if (true) { p } else { NULL };
+        }");
+
+    assert_eq!(
+        messages(
+            "struct Node { value: s32, next: ?*Node }
+            fn take(p: *s32) {}
+            fn f(p: ?*s32, node: ?*Node) {
+                let a: *s32 = NULL; take(NULL); let b: *s32 = p; take(p);
+                *p; node.value; p + 1; p++; let c: ?*u8 = p; let z: *s32 = 0;
+            }"
+        ),
+        [
+            "'*s32' cannot be NULL; write '?*s32' for one that may be",
+            "'*s32' cannot be NULL; write '?*s32' for one that may be",
+            "Expected '*s32', found '?*s32', which may be NULL; check it with '!= NULL' first, or use 'as *s32' if it can't be",
+            "Expected '*s32', found '?*s32', which may be NULL; check it with '!= NULL' first, or use 'as *s32' if it can't be",
+            "Cannot dereference '?*s32', which may be NULL; check it with '!= NULL' first",
+            "Cannot access fields of '?*Node', which may be NULL; check it with '!= NULL' first",
+            "Cannot step '?*s32', which may be NULL; check it with '!= NULL' first",
+            "Cannot step '?*s32', which may be NULL; check it with '!= NULL' first",
+            "Expected '?*u8', found '?*s32'",
+            "Expected '*s32', found 'integer'",
+        ]
+    );
+}
+
+#[test]
+fn optional_arrays() {
+    ok("import std::str::{strchr, strtok, strlen};
+        fn f(text: u8[?]) -> usize {
+            let found = strchr(text, 'a');
+            if (found == NULL) { return 0; }
+            found[0] = 'b';
+            let rest: u8[?] = found + 1;
+            strtok(NULL, \",\");
+            let n: ?u8[?] = text; let m: ?u8[?] = \"literal\";
+            strlen(found)
+        }");
+
+    assert_eq!(
+        messages(
+            "fn f(text: ?u8[?]) {
+                text[0]; text + 1; let a: u8[?] = text; let b: u8[?] = NULL;
+                let c: ?s32; let d: ?u8[4]; let e: ?&s32; let g: ??*u8;
+            }"
+        ),
+        [
+            "Cannot index into '?u8[?]', which may be NULL; check it with '!= NULL' first",
+            "Cannot step '?u8[?]', which may be NULL; check it with '!= NULL' first",
+            "Expected 'u8[?]', found '?u8[?]', which may be NULL; check it with '!= NULL' first, or use 'as u8[?]' if it can't be",
+            "'u8[?]' cannot be NULL; write '?u8[?]' for one that may be",
+            "'s32' cannot be optional; only pointers and 'T[?]' can be NULL",
+            "'u8[4]' cannot be optional; only pointers and 'T[?]' can be NULL",
+            "'&s32' cannot be optional; only pointers and 'T[?]' can be NULL",
+            "'?*u8' cannot be optional; only pointers and 'T[?]' can be NULL",
+        ]
+    );
+}
+
+#[test]
+fn null_checks_narrow() {
+    ok("import std::mem::{malloc, free};
+        struct Node { value: s32, next: ?*Node }
+        fn take(p: *s32) -> s32 { *p }
+        fn sum(list: ?*Node) -> s32 {
+            let total = 0;
+            let node = list;
+            while (node != NULL) { total += node.value; node = node.next; }
+            total
+        }
+        fn f(q: ?*s32, r: ?*s32) -> s32 {
+            if (q != NULL) { take(q); *q = 1; }
+            if (q == NULL) { } else { take(q); }
+            if (!(q == NULL)) { take(q); }
+            if (q != NULL && r != NULL) { take(q); take(r); }
+            if (q == NULL || r == NULL) { } else { take(q); take(r); }
+            q != NULL && take(q) == 0;
+            q == NULL || take(q) == 0;
+            let p: ?*s32 = malloc(4);
+            if (p == NULL) { return 1; }
+            *p = 2;
+            let s: ?*s32 = p;
+            take(s);
+            let t: ?*s32 = NULL;
+            while (t == NULL) { t = malloc(4); }
+            take(t);
+            let u = malloc(4);
+            if (u == NULL) { return 1; }
+            let w: *s32 = u;
+            for (let v: ?*s32 = q; v != NULL; v = NULL) { take(v); }
+            take(p)
+        }");
+
+    // Narrowing ends when the variable may have changed: after assigning it,
+    // after a branch where it wasn't checked, on a loop's next iteration,
+    // or whenever its address is taken. Globals aren't narrowed.
+    assert_eq!(
+        messages(
+            "let global: ?*s32 = NULL;
+            fn take(p: *s32) {}
+            fn f(q: ?*s32, r: ?*s32, flag: bool) {
+                if (q != NULL) { q = r; take(q); }
+                if (flag && q != NULL) { } else { take(q); }
+                if (q != NULL || flag) { take(q); }
+                if (q != NULL) { while (flag) { take(q); q = r; } }
+                if (r != NULL) { let a = &r; take(r); }
+                if (global != NULL) { take(global); }
+                if (q == NULL) { take(q); }
+            }"
+        )
+        .len(),
+        7
     );
 }
 

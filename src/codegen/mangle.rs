@@ -79,6 +79,8 @@ pub fn type_code(ty: &Type, module: &str, program: &CheckedProgram) -> String {
         Type::Float(_) | Type::UntypedFloat => "d".to_owned(),
         Type::Bool => "b".to_owned(),
         Type::Pointer(inner) => format!("P{}", type_code(inner, module, program)),
+        // Whether it may be NULL doesn't change the C type
+        Type::Optional(inner) => type_code(inner, module, program),
         Type::Reference(inner) => format!("R{}", type_code(inner, module, program)),
         Type::Array {
             element,

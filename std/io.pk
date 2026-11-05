@@ -1,4 +1,4 @@
-//! Formatted and character I/O on streams and file descriptors (C's `stdio.h`, and `unistd.h`'s `read`/`write`). Streams like `stdout` are `*void`.
+//! Formatted and character I/O on streams and file descriptors (C's `stdio.h`, and `unistd.h`'s `read`/`write`). Streams like `stdout` are `*void`; functions that may fail to open one return `?*void`.
 
 namespace std::io {
     /// Prints formatted text to standard output.
@@ -106,7 +106,7 @@ namespace std::io {
     /// @arg {size} the size of `buffer`
     /// @arg {stream} the stream to read from
     /// @returns `buffer`, or null at the end or on error
-    pub extern "C" fn fgets(buffer: u8[?], size: s32, stream: *void) -> u8[?];
+    pub extern "C" fn fgets(buffer: u8[?], size: s32, stream: *void) -> ?u8[?];
 
     /// Reads a whole line, growing the buffer to fit.
     /// @arg {line} a pointer to the buffer, which is (re)allocated as needed
@@ -119,20 +119,20 @@ namespace std::io {
     /// @arg {path} the file to open
     /// @arg {mode} like "r", "w" or "a+"
     /// @returns the stream, or null on error
-    pub extern "C" fn fopen(path: u8[?], mode: u8[?]) -> *void;
+    pub extern "C" fn fopen(path: u8[?], mode: u8[?]) -> ?*void;
 
     /// Opens a stream on a file descriptor.
     /// @arg {fd} an open file descriptor
     /// @arg {mode} like "r" or "w"
     /// @returns the stream, or null on error
-    pub extern "C" fn fdopen(fd: s32, mode: u8[?]) -> *void;
+    pub extern "C" fn fdopen(fd: s32, mode: u8[?]) -> ?*void;
 
     /// Reopens a stream on another file.
     /// @arg {path} the file to open
     /// @arg {mode} like "r" or "w"
     /// @arg {stream} the stream to reuse
     /// @returns the stream, or null on error
-    pub extern "C" fn freopen(path: u8[?], mode: u8[?], stream: *void) -> *void;
+    pub extern "C" fn freopen(path: u8[?], mode: u8[?], stream: *void) -> ?*void;
 
     /// Flushes and closes a stream.
     /// @arg {stream} the stream to close
@@ -142,7 +142,7 @@ namespace std::io {
     /// Writes out a stream's buffered output.
     /// @arg {stream} the stream, or null for every output stream
     /// @returns 0, or EOF (-1) on error
-    pub extern "C" fn fflush(stream: *void) -> s32;
+    pub extern "C" fn fflush(stream: ?*void) -> s32;
 
     /// Reads up to `count` items of `size` bytes.
     /// @arg {buffer} where to store the items
@@ -201,11 +201,11 @@ namespace std::io {
     /// @arg {mode} 0 fully buffered, 1 line buffered, 2 unbuffered
     /// @arg {size} the size of `buffer`
     /// @returns 0, or non-zero on error
-    pub extern "C" fn setvbuf(stream: *void, buffer: u8[?], mode: s32, size: usize) -> s32;
+    pub extern "C" fn setvbuf(stream: *void, buffer: ?u8[?], mode: s32, size: usize) -> s32;
 
     /// Opens a temporary file, removed when closed.
     /// @returns the stream, or null on error
-    pub extern "C" fn tmpfile() -> *void;
+    pub extern "C" fn tmpfile() -> ?*void;
 
     /// Prints the last error's message to standard error.
     /// @arg {prefix} text to print first, like the failed call's name

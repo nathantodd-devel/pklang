@@ -81,6 +81,10 @@ pub enum Type {
     /// Index into the checker's enum table.
     Enum(usize),
     Pointer(Box<Type>),
+    /// `?*T` or `?T[?]`: a pointer that may be NULL, holding the type it is
+    /// once checked. It can't be dereferenced, indexed or stepped until a
+    /// check like `if (p != NULL)` narrows it to that type.
+    Optional(Box<Type>),
     Reference(Box<Type>),
     Iterator(Box<Type>),
     Array {
@@ -108,6 +112,31 @@ impl Type {
 
     pub fn is_void_pointer(&self) -> bool {
         matches!(self, Self::Pointer(pointee) if **pointee == Self::Void)
+    }
+
+    /// `?*void`, the type of `NULL` and of C functions like `malloc` that may
+    /// return it.
+    pub fn optional_void_pointer() -> Self {
+        Self::Optional(Box::new(Self::void_pointer()))
+    }
+
+    pub fn is_optional_void_pointer(&self) -> bool {
+        matches!(self, Self::Optional(inner) if inner.is_void_pointer())
+    }
+
+    /// `*T` for a `?*T`, or `T[?]` for a `?T[?]`: what it is once checked
+    /// against NULL.
+    pub fn non_null(&self) -> Option<Self> {
+        match self {
+            Self::Optional(inner) => Some((**inner).clone()),
+            _ => None,
+        }
+    }
+
+    /// Whether `?` can be put in front of this type: it's a pointer or an
+    /// array of unknown size, which C passes as a pointer.
+    pub fn can_be_optional(&self) -> bool {
+        matches!(self, Self::Pointer(_) | Self::Array { size: None, .. })
     }
 
     pub fn is_numeric(&self) -> bool {

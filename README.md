@@ -192,16 +192,68 @@ block's last expression, if it has no trailing `;`, is the block's value.
 | Pointer arithmetic | `p + n` `p - n` `p += n` `p++` step by elements of `*T` or `T[?]` (bytes for `*void`, as in GCC); `p - q` is how many elements apart they are, an `s64` |
 | Block | `{ strcat(@, "hi"); @ }`, where `@` is the value being initialized |
 | Literals | `42` `0xffu8` `2.5f32` `'a'` `'\n'` `"text"` `true` `false` `NULL` |
-| Null check | `if (p == NULL) { ... }`: `NULL` is a `*void`, so it compares with and converts to any `*T` or `T[?]` (references can't be null) |
+| Optional | `?*T` or `?T[?]` may be NULL; `*T` and `T[?]` can't. `if (p != NULL) { *p }` (see [Optional pointers](#optional-pointers)) |
+| Null check | `if (p == NULL) { ... }`: `NULL` is a `?*void`, so it compares with any pointer and converts to any `?*T` or `?T[?]`, but not to a `*T` or `T[?]` (references can't be null either) |
 
 The built-in types are `u8` `u16` `u32` `u64` `usize` `s8` `s16` `s32` `s64`
-`f32` `f64` and `bool`; they need no import. Types are named (`s32`, `types::Foo`), pointers (`*T`, or `*void` for any pointer), references (`&T`),
+`f32` `f64` and `bool`; they need no import. Types are named (`s32`, `types::Foo`), pointers (`*T`, or `*void` for any pointer), optional pointers (`?*T` or `?T[?]`, which may be NULL), references (`&T`),
 iterators (`iter T`, returned by generators) or arrays (`T[N]`, or `T[?]` for
 unknown size). `iter` takes the whole type to its right, so `iter u8[4]` yields
 arrays; write `(iter u8)[4]` for an array of iterators. In a `let`, an array type may
 carry an initializer: `u8[0x40]{0}`. Dimensions read as in C, so `u8[4][8]`
 is a 4×8 array: 4 elements, each a `u8[8]`. `*u8[4]` is an array of four
 pointers; write `*(u8[4])` for a pointer to an array.
+
+### Optional pointers
+
+A `*T` or `T[?]` always points at something; putting `?` in front, as in
+`?*T` or `?u8[?]`, makes one that may be `NULL`. Functions that can fail to
+allocate or find something say so: `malloc` returns a `?*void`, `strchr` and
+`getenv` return a `?u8[?]`, and `free` takes a `?*void`. A `*T` converts to a
+`?*T`, but not back: an optional can't be dereferenced, indexed, used for
+`.field`, stepped with `+`/`++`, or passed where the plain type is wanted
+until it's checked:
+
+```rust
+fn sum(list: ?*Node) -> s32 {
+    let total = 0;
+    let node = list;
+    while (node != NULL) {
+        total += node.value; // `node` is a `*Node` here
+        node = node.next;    // and may be NULL again
+    }
+    total
+}
+
+fn main() -> s32 {
+    let values: ?*s32 = malloc(4 * sizeof(s32));
+    if (values == NULL) {
+        return 1;
+    }
+    *values = 7; // a `*s32` from here on
+
+    let comma = strchr("a,b", ',');
+    if (comma != NULL) {
+        printf("%s\n", comma + 1); // a `u8[?]` here
+    }
+    ...
+}
+```
+
+Like `iter`, `?` takes the whole type to its right: `?*u8[?]` is an optional
+`*u8[?]`, and an array of optional pointers is written `(?*u8)[4]`. Only
+pointers and `T[?]` can be optional.
+
+Checking a local variable with `!= NULL` or `== NULL` narrows it to `*T` or `T[?]`
+wherever the check holds: in an `if`'s branches, after an `if` whose branch
+returns (or `break`s or `continue`s), inside a `while` or `for` loop, and on
+the right of `&&` and `||`. Combinations with `&&`, `||` and `!` work too.
+Narrowing lasts until the variable is assigned something that may be NULL,
+and a loop that assigns it forgets the check on every iteration. Only local
+variables and parameters are narrowed: not globals or fields (copy one into a
+`let` first), and not variables whose address is taken with `&`. When you
+know better than the checker, `p as *T` (or `as T[?]`) asserts that `p`
+isn't NULL, without checking.
 
 Operator precedence, lowest to highest:
 
@@ -339,11 +391,15 @@ and characters share the escapes `\n` `\r` `\t` `\\` `\0` `\"` and `\'`.
 
 **Conversions.** Only conversions that can't lose information happen
 implicitly: `u8` to `u32`, `u8` to `s16`, `s8` to `s64`, `u32` to `usize`,
-`usize` to `u64`, `f32` to `f64`, and `&T` to `*T`. Everything else needs
+`usize` to `u64`, `f32` to `f64`, `&T` to `*T`, and `T` to `?T`. Everything else needs
 `as`, which converts between any numbers, from `bool` or a field-less enum to
 an integer, between pointers, and between pointers and `usize`. Operators
 convert the narrower side to the wider (`u8 + u32` is a `u32`); if neither
 side widens to the other (`s8 + u32`), it's an error.
+
+**NULL.** A `?*T` or `?T[?]` must be checked against `NULL` before it's used
+as a `*T` or `T[?]` (see [Optional pointers](#optional-pointers)). The same flow analysis as
+below follows the checks through branches and loops.
 
 **Assignment before use.** A variable declared without a value must be
 assigned on every path before it's read. Paths through `if`, loops, `switch`,
@@ -401,8 +457,8 @@ library functions, documented with `///` comments that editors show on hover:
 namespace std::mem {
     /// Allocates memory, uninitialized.
     /// @arg {size} allocation size
-    /// @returns a pointer to the allocated memory NULL on error
-    pub extern "C" fn malloc(size: usize) -> *void;
+    /// @returns a pointer to the allocated memory, or NULL on error
+    pub extern "C" fn malloc(size: usize) -> ?*void;
 }
 ```
 
@@ -432,9 +488,11 @@ conversion, are flagged too.
 **C types:** `int` is `s32`, `long` is `s64`, `size_t` is `usize`, `double`
 is `f64` and `char *` is `u8[?]`. Other pointers (`void *`, `FILE *`,
 `char **`) are `*void`, which accepts any pointer, reference or array and
-converts to any `*T` or `T[?]`: `let numbers: s32[?] = malloc(32);`. `NULL`
-is the null pointer, as is a literal `0` passed as a `*void`: `time(NULL)`,
-`if (malloc(16) == NULL) { ... }`. The extra arguments of
+converts to any `*T` or `T[?]`. A pointer C may return or take as NULL is
+optional, a `?*void` or `?u8[?]`, which must be checked before it converts:
+`let memory = malloc(32); if (memory == NULL) { return 1; } let numbers: s32[?] = memory;`.
+`NULL` is the null pointer, as is a literal `0` passed as a `?*void`:
+`time(NULL)`, `time(0)`, `strtok(NULL, ",")`. The extra arguments of
 a variadic function are promoted as in C. Functions that take function
 pointers (`qsort`) or a `va_list` can't be declared yet.
 

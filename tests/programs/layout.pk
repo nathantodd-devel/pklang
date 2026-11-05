@@ -23,7 +23,10 @@ fn main() -> s32 {
     printf("%zu %zu\n", sizeof(numbers[0]), sizeof(1.5));
 
     // Pointer arithmetic steps by elements
-    let values: *s32 = malloc(countof(numbers) * sizeof(s32));
+    let values: ?*s32 = malloc(countof(numbers) * sizeof(s32));
+    if (values == NULL) {
+        return 1;
+    }
     for (let i: s32 = 0; i < 10; i++) {
         *(values + i) = i * i;
     }
@@ -35,6 +38,9 @@ fn main() -> s32 {
 
     // `*void` steps by bytes, as in GCC
     let bytes = malloc(16);
+    if (bytes == NULL) {
+        return 1;
+    }
     let tenth: *u8 = bytes + 10;
     *tenth = 7u8;
     printf("%lld %d\n", tenth - (bytes as *u8), *tenth);
