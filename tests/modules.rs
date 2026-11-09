@@ -150,7 +150,12 @@ fn an_item_imported_twice_is_one_item() {
     );
     let (_, imported, program) = check(&directory);
     let program = program.unwrap();
-    assert_eq!(program.structs.len(), 1);
+    let points = program
+        .structs
+        .iter()
+        .filter(|definition| definition.name == "Point")
+        .count();
+    assert_eq!(points, 1);
     // `geo` is loaded once, before `lines`, which imports it
     let modules: Vec<_> = imported
         .files

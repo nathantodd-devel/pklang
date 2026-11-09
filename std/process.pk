@@ -1,6 +1,10 @@
 //! Running, stopping and inspecting processes, and their environment (C's `stdlib.h` and `unistd.h`).
 
 namespace std::process {
+    /// The environment, as "NAME=value" strings; the entry after the last is
+    /// NULL.
+    pub extern "C" let environ: (?u8[?])[?];
+
     /// Ends the program, flushing streams and running `atexit` handlers.
     /// @arg {status} the exit code; 0 means success
     pub extern "C" fn exit(status: s32);

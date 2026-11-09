@@ -866,17 +866,38 @@ impl Analysis {
             Target::Variable(variable) => {
                 let info = &program.variables[*variable];
                 let keyword = if info.constant { "const" } else { "let" };
-                format!("{keyword} {}: {}", info.name, program.type_name(&info.ty))
+                let prefix = if info.c_name.is_some() {
+                    "extern \"C\" "
+                } else {
+                    ""
+                };
+                format!(
+                    "{prefix}{keyword} {}: {}",
+                    info.name,
+                    program.type_name(&info.ty)
+                )
             }
             Target::Function(function) => self.signature(*function),
             Target::Struct(id) => {
                 let definition = &program.structs[*id];
+                let prefix = if definition.extern_c {
+                    "extern \"C\" "
+                } else {
+                    ""
+                };
+                if definition.opaque {
+                    return format!("{prefix}struct {};", definition.name);
+                }
                 let fields: Vec<_> = definition
                     .fields
                     .iter()
                     .map(|(name, ty)| format!("    {name}: {},", program.type_name(ty)))
                     .collect();
-                format!("struct {} {{\n{}\n}}", definition.name, fields.join("\n"))
+                format!(
+                    "{prefix}struct {} {{\n{}\n}}",
+                    definition.name,
+                    fields.join("\n")
+                )
             }
             Target::Enum(id) => {
                 let definition = &program.enums[*id];

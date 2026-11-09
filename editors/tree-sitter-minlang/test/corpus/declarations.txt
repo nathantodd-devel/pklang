@@ -255,3 +255,43 @@ extern "C" fn strchr(text: u8[?], c: s32) -> ?u8[?];
     (optional_type
       (array_type
         (primitive_type)))))
+
+================================================================================
+Extern structs
+================================================================================
+
+pub extern "C" struct FILE;
+extern "C" struct Point { x: f64, y: f64 }
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (struct_item
+    (string_literal)
+    (type_identifier))
+  (struct_item
+    (string_literal)
+    (type_identifier)
+    (field_declaration_list
+      (field_declaration
+        (field_identifier)
+        (primitive_type))
+      (field_declaration
+        (field_identifier)
+        (primitive_type)))))
+
+================================================================================
+Extern globals
+================================================================================
+
+pub extern "C" let stdout: *FILE;
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (expression_statement
+    (let_declaration
+      (string_literal)
+      (identifier)
+      (pointer_type
+        (type_identifier)))))

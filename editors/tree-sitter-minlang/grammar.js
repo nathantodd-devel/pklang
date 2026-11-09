@@ -128,12 +128,15 @@ module.exports = grammar({
 
     parameter: ($) => seq(field('name', $.identifier), ':', field('type', $._type)),
 
+    // `extern "C" struct Name { ... }` is laid out as C would, and
+    // `extern "C" struct Name;` is opaque
     struct_item: ($) =>
       seq(
         optional('pub'),
+        optional(seq('extern', field('abi', $.string_literal))),
         'struct',
         field('name', $._type_identifier),
-        field('body', $.field_declaration_list),
+        choice(field('body', $.field_declaration_list), ';'),
       ),
 
     field_declaration_list: ($) => seq('{', commaSep($.field_declaration), '}'),
@@ -168,6 +171,8 @@ module.exports = grammar({
       prec.right(
         seq(
           optional('pub'),
+          // `extern "C" let stdout: *FILE;` is a global C defines
+          optional(seq('extern', field('abi', $.string_literal))),
           choice('let', 'const'),
           field('name', $.identifier),
           optional(seq(':', field('type', $._type), optional(field('fill', $.block)))),

@@ -50,6 +50,12 @@ pub struct StructDef {
     /// Where it's declared, in its module's file.
     pub position: Location,
     pub fields: Vec<(String, Type)>,
+    /// Declared `extern "C"`: guaranteed to be laid out as C would, with
+    /// fields that C can lay out too.
+    pub extern_c: bool,
+    /// Declared `extern "C" struct Name;`, without fields: a C type like
+    /// `FILE` whose layout is private, only used through pointers.
+    pub opaque: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -148,6 +154,9 @@ pub struct VariableInfo {
     pub module: Option<String>,
     /// Declared `pub`, so other files can use it.
     pub public: bool,
+    /// For an `extern "C" let`, its symbol: its name, unmangled. C code
+    /// defines it, like `stdout`.
+    pub c_name: Option<String>,
 }
 
 /// A `pub` item that other files can import.
@@ -622,12 +631,52 @@ impl Checker {
             Item::Enum(..) => 1,
             Item::Function(..) => 2,
         });
+        let c_items: Vec<Item> = declared
+            .iter()
+            .filter_map(|(_, item)| match *item {
+                Item::Struct(item, id) => Some(Item::Struct(item, id)),
+                Item::Function(item, id) => Some(Item::Function(item, id)),
+                Item::Enum(..) => None,
+            })
+            .collect();
         for (namespace, item) in declared {
             if namespace == self.namespace {
                 self.resolve_item(item);
             } else {
                 self.with_namespace(&namespace, |checker| checker.resolve_item(item));
             }
+        }
+
+        // Once every enum's variants are known, so it's known which carry data
+        for item in c_items {
+            self.check_c_item(item);
+        }
+    }
+
+    /// Checks that C can use the fields of an `extern "C"` struct, or the
+    /// parameters and result of an `extern "C"` function.
+    fn check_c_item(&mut self, item: Item) {
+        match item {
+            Item::Struct(item, id) if self.program.structs[id].extern_c => {
+                let definition = &self.program.structs[id];
+                let container = definition.name.clone();
+                for (field, ty) in definition.fields.clone() {
+                    let what = format!("Field '{field}' of '{container}'");
+                    self.require_c(&what, &ty, true, item.position);
+                }
+            }
+            Item::Function(item, id) if self.program.functions[id].c_name.is_some() => {
+                let function = self.program.functions[id].clone();
+                for (param, ty) in function.param_names.iter().zip(&function.params) {
+                    let what = format!("Parameter '{param}' of '{}'", function.name);
+                    self.require_c(&what, ty, false, item.position);
+                }
+                if let Some(ty) = &function.return_type {
+                    let what = format!("The result of '{}'", function.name);
+                    self.require_c(&what, ty, false, item.position);
+                }
+            }
+            _ => {}
         }
     }
 
@@ -662,7 +711,18 @@ impl Checker {
                     let id = self.declare_function(item, *public, name, doc, c_name, *variadic);
                     declared.push((self.namespace.clone(), Item::Function(item, id)));
                 }
-                ExpressionKind::StructDeclarationExpression { public, name, .. } => {
+                ExpressionKind::StructDeclarationExpression {
+                    public,
+                    abi,
+                    name,
+                    opaque,
+                    ..
+                } => {
+                    if let Some(abi) = abi
+                        && abi != "C"
+                    {
+                        self.error(CheckErrorKind::UnknownAbi(abi.clone()), position);
+                    }
                     let id = self.program.structs.len();
                     let path = self.item_path(name);
                     self.program.structs.push(StructDef {
@@ -671,6 +731,8 @@ impl Checker {
                         module: None,
                         position,
                         fields: Vec::new(),
+                        extern_c: abi.is_some(),
+                        opaque: *opaque,
                     });
                     self.declare(name, Symbol::Struct(id), position);
                     self.export(*public, name, Export::Struct(id), position);
@@ -1106,6 +1168,93 @@ impl Checker {
     /// Types carry no position of their own, so errors point at `position`,
     /// the declaration the type appears in.
     fn resolve_type(&mut self, typeinfo: &TypeInfo, position: Location) -> Type {
+        let ty = self.resolve_type_inner(typeinfo, position);
+        if let Some(id) = self.opaque_value(&ty) {
+            let name = self.program.structs[id].name.clone();
+            self.error(CheckErrorKind::OpaqueByValue(name), position);
+            return Type::Unknown;
+        }
+        ty
+    }
+
+    /// The opaque struct that a value of `ty` holds directly, not through a
+    /// pointer, if there is one: its size isn't known.
+    fn opaque_value(&self, ty: &Type) -> Option<usize> {
+        match ty {
+            Type::Struct(id) if self.program.structs[*id].opaque => Some(*id),
+            Type::Array { element: inner, .. } | Type::Iterator(inner) => self.opaque_value(inner),
+            _ => None,
+        }
+    }
+
+    /// Reports an error unless C can use a value of `ty` as `what` (a struct
+    /// field if `in_struct`, otherwise a C function's parameter or result):
+    /// numbers, `bool`, pointers, field-less enums, and `extern "C"` structs
+    /// and fixed-size arrays inside structs or behind pointers.
+    fn require_c(&mut self, what: &str, ty: &Type, in_struct: bool, position: Location) {
+        if let Some(reason) = self.c_problem(ty, in_struct) {
+            self.error(
+                CheckErrorKind::NotCCompatible {
+                    what: what.to_owned(),
+                    ty: self.type_name(ty),
+                    reason,
+                },
+                position,
+            );
+        }
+    }
+
+    /// Why C can't use `ty`, if it can't (see `require_c`).
+    fn c_problem(&self, ty: &Type, in_struct: bool) -> Option<String> {
+        match ty {
+            Type::Pointer(inner) | Type::Reference(inner) | Type::Optional(inner)
+                if **inner == Type::Void =>
+            {
+                None
+            }
+            // What's pointed to must be laid out as C expects, but isn't
+            // passed by value
+            Type::Pointer(inner) | Type::Reference(inner) => self.c_problem(inner, true),
+            Type::Optional(inner) => self.c_problem(inner, in_struct),
+            Type::Array {
+                element,
+                size: None,
+            } => self.c_problem(element, true),
+            Type::Array { .. } if !in_struct => {
+                Some("C passes arrays as pointers; take a 'T[?]' or a pointer instead".to_owned())
+            }
+            Type::Array { element, .. } => self.c_problem(element, true),
+            Type::Struct(id) => {
+                let definition = &self.program.structs[*id];
+                if !definition.extern_c {
+                    Some(format!(
+                        "'{}' isn't declared 'extern \"C\"', so its layout isn't guaranteed to match C's",
+                        definition.name
+                    ))
+                } else if !in_struct {
+                    Some(format!(
+                        "structs aren't passed to or returned from C functions by value; use a pointer like '*{}'",
+                        definition.name
+                    ))
+                } else {
+                    None
+                }
+            }
+            Type::Enum(id) => {
+                let definition = &self.program.enums[*id];
+                definition.has_data().then(|| {
+                    format!(
+                        "'{}' has variants with data, which C has no layout for",
+                        definition.name
+                    )
+                })
+            }
+            Type::Iterator(_) => Some("C has no iterators".to_owned()),
+            _ => None,
+        }
+    }
+
+    fn resolve_type_inner(&mut self, typeinfo: &TypeInfo, position: Location) -> Type {
         match typeinfo {
             // `*void` points at anything, like C's `void *`
             TypeInfo::PointerType { pointee } if is_void(pointee) => Type::void_pointer(),
@@ -1124,9 +1273,9 @@ impl Checker {
                 }
             },
             TypeInfo::PointerType { pointee } => {
-                Type::Pointer(Box::new(self.resolve_type(pointee, position)))
+                Type::Pointer(Box::new(self.resolve_type_inner(pointee, position)))
             }
-            TypeInfo::OptionalType { inner } => match self.resolve_type(inner, position) {
+            TypeInfo::OptionalType { inner } => match self.resolve_type_inner(inner, position) {
                 Type::Unknown => Type::Unknown,
                 inner if inner.can_be_optional() => Type::Optional(Box::new(inner)),
                 inner => {
@@ -1136,10 +1285,10 @@ impl Checker {
                 }
             },
             TypeInfo::ReferenceType { referent } => {
-                Type::Reference(Box::new(self.resolve_type(referent, position)))
+                Type::Reference(Box::new(self.resolve_type_inner(referent, position)))
             }
             TypeInfo::IteratorType { item } => {
-                Type::Iterator(Box::new(self.resolve_type(item, position)))
+                Type::Iterator(Box::new(self.resolve_type_inner(item, position)))
             }
             TypeInfo::ArrayType {
                 element,
@@ -1147,7 +1296,7 @@ impl Checker {
                 initializer,
             } => {
                 let ty = Type::Array {
-                    element: Box::new(self.resolve_type(element, position)),
+                    element: Box::new(self.resolve_type_inner(element, position)),
                     size: *size,
                 };
                 // `u8[4]{0}` fills every element with 0
@@ -1407,6 +1556,7 @@ impl Checker {
             },
             module: None,
             public: false,
+            c_name: None,
         });
         id
     }
@@ -1805,6 +1955,7 @@ impl Checker {
             }
             ExpressionKind::LetExpression {
                 public,
+                abi,
                 constant,
                 name,
                 typeinfo,
@@ -1813,6 +1964,7 @@ impl Checker {
             } => {
                 self.check_let(
                     *public,
+                    abi.as_deref(),
                     *constant,
                     name,
                     typeinfo.as_ref(),
@@ -1824,6 +1976,13 @@ impl Checker {
             }
             ExpressionKind::StructLiteralExpression { name, fields } => {
                 let (expected, ty) = match self.resolve_path(name, position) {
+                    Some(Resolved::Symbol(Symbol::Struct(struct_id)))
+                        if self.program.structs[struct_id].opaque =>
+                    {
+                        let name = self.program.structs[struct_id].name.clone();
+                        self.error(CheckErrorKind::OpaqueByValue(name), position);
+                        (None, Type::Unknown)
+                    }
                     Some(Resolved::Symbol(Symbol::Struct(struct_id))) => {
                         self.program
                             .resolutions
@@ -2235,7 +2394,12 @@ impl Checker {
                 let (ty, _) = self.check_place(target, true);
                 if let Type::Optional(_) = ty {
                     self.maybe_null_use("step", &ty, position);
-                } else if !ty.is_integer() && ty.element().is_none() && ty != Type::Unknown {
+                } else if !ty.is_integer()
+                    && ty
+                        .element()
+                        .is_none_or(|element| self.opaque_value(&element).is_some())
+                    && ty != Type::Unknown
+                {
                     self.error(
                         CheckErrorKind::InvalidOperand {
                             operator: if *decrement { "--" } else { "++" },
@@ -2322,6 +2486,7 @@ impl Checker {
     fn check_let(
         &mut self,
         public: bool,
+        abi: Option<&str>,
         constant: bool,
         name: &str,
         typeinfo: Option<&TypeInfo>,
@@ -2329,6 +2494,21 @@ impl Checker {
         id: usize,
         position: Location,
     ) {
+        // `extern "C" let`: a global that C defines, so it has no value here
+        if let Some(abi) = abi {
+            if abi != "C" {
+                self.error(CheckErrorKind::UnknownAbi(abi.to_owned()), position);
+            }
+            if self.function_depth() != 0 {
+                self.error(CheckErrorKind::MisplacedExternGlobal, position);
+            }
+            if let Some(value) = value {
+                self.error(
+                    CheckErrorKind::ExternWithValue(name.to_owned()),
+                    value.position,
+                );
+            }
+        }
         let declared = typeinfo.map(|typeinfo| self.resolve_type(typeinfo, position));
         // Created before the value is checked so `@` can refer to it, but only
         // visible by name afterwards
@@ -2365,7 +2545,7 @@ impl Checker {
                 }
             }
             None => {
-                if constant {
+                if constant && abi.is_none() {
                     self.error(
                         CheckErrorKind::ConstantWithoutValue(name.to_owned()),
                         position,
@@ -2378,11 +2558,15 @@ impl Checker {
             }
         };
 
+        if abi.is_some() {
+            self.require_c(&format!("Global '{name}'"), &ty, true, position);
+            self.program.variables[variable].c_name = Some(name.to_owned());
+        }
         self.program.variables[variable].ty = ty;
         self.program.variables[variable].public = public && self.at_top_level();
         self.export(public, name, Export::Variable(variable), position);
         self.bind_variable(variable, position);
-        if value.is_some() || initialized {
+        if value.is_some() || initialized || abi.is_some() {
             self.mark_assigned(variable);
         }
         if let Some(found) = value
@@ -2592,7 +2776,12 @@ impl Checker {
         right: &Type,
         id: usize,
     ) -> Option<Type> {
-        let (arithmetic, result) = match (left.element(), right.element()) {
+        // An opaque struct's size isn't known, so it can't be stepped over
+        let element = |ty: &Type| {
+            ty.element()
+                .filter(|element| self.opaque_value(element).is_none())
+        };
+        let (arithmetic, result) = match (element(left), element(right)) {
             (Some(_), None) if right.is_integer() => (PointerArithmetic::Offset, left.clone()),
             (None, Some(_)) if operator == BinaryOperator::Add && left.is_integer() => {
                 (PointerArithmetic::Offset, right.clone())
@@ -2645,7 +2834,14 @@ impl Checker {
             (UnaryOperator::Neg, ty @ (Type::Float(_) | Type::UntypedFloat)) => Some(ty),
             (UnaryOperator::Neg, Type::Int(int)) if int.signed => Some(Type::Int(int)),
             (UnaryOperator::Not, Type::Bool) => Some(Type::Bool),
-            (UnaryOperator::Deref, Type::Pointer(inner) | Type::Reference(inner)) => Some(*inner),
+            (UnaryOperator::Deref, Type::Pointer(inner) | Type::Reference(inner)) => {
+                if let Some(id) = self.opaque_value(&inner) {
+                    let name = self.program.structs[id].name.clone();
+                    self.error(CheckErrorKind::OpaqueByValue(name), position);
+                    return Type::Unknown;
+                }
+                Some(*inner)
+            }
             (UnaryOperator::Deref, Type::Optional(_)) => {
                 self.maybe_null_use("dereference", &operand, position);
                 Some(Type::Unknown)

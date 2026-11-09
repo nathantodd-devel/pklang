@@ -155,6 +155,8 @@ mod tests {
             module: None,
             position: crate::parser::Location { start, end: start },
             fields: Vec::new(),
+            extern_c: false,
+            opaque: false,
         });
         type_code(&ty, "geo", &program)
     }

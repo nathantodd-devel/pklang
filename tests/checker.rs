@@ -1591,3 +1591,95 @@ fn pointer_arithmetic() {
         ]
     );
 }
+
+#[test]
+fn extern_c_structs() {
+    ok("enum Color: u8 { Red, Green }
+        extern \"C\" struct Handle;
+        extern \"C\" struct Point { x: f64, y: f64 }
+        extern \"C\" struct Shape {
+            origin: Point, color: Color, flags: u8[4], name: ?u8[?], next: ?*Shape, ok: bool,
+            handle: *Handle, any: *void,
+        }
+        extern \"C\" fn open(name: u8[?]) -> ?*Handle;
+        extern \"C\" fn close(handle: *Handle, at: ?*Point, shape: &Shape) -> s32;
+        fn f(h: *Handle, p: Point) -> usize { close(h, &p, &Shape {
+            origin: p, color: Color::Red, flags: \"abc\", name: NULL, next: NULL, ok: true,
+            handle: h, any: h,
+        }); sizeof(*Handle) + sizeof(Point) }");
+
+    assert_eq!(
+        messages(
+            "struct Plain { x: s32 }
+            enum Shape { Circle(f32), Empty }
+            extern \"C\" struct Handle;
+            extern \"C\" struct Point { x: f64 }
+            extern \"C\" struct Bad { p: Plain, s: Shape, items: iter s32, h: Handle }
+            extern \"C\" fn by_value(p: Point) -> Point;
+            extern \"C\" fn arrays(a: u8[16]);
+            extern \"C\" fn plain(p: *Plain);
+            extern \"Rust\" struct Weird { x: s32 }
+            fn f(h: *Handle) {
+                let a: Handle; let b = *h; let c = Handle {}; sizeof(Handle); h + 1; h++;
+            }"
+        ),
+        [
+            "Unknown ABI \"Rust\"; only extern \"C\" is supported",
+            "'Handle' is opaque, so its size isn't known; use it through a pointer like '*Handle'",
+            "Field 'p' of 'Bad' can't be 'Plain' in C: 'Plain' isn't declared 'extern \"C\"', so its layout isn't guaranteed to match C's",
+            "Field 's' of 'Bad' can't be 'Shape' in C: 'Shape' has variants with data, which C has no layout for",
+            "Field 'items' of 'Bad' can't be 'iter s32' in C: C has no iterators",
+            "Parameter 'p' of 'by_value' can't be 'Point' in C: structs aren't passed to or returned from C functions by value; use a pointer like '*Point'",
+            "The result of 'by_value' can't be 'Point' in C: structs aren't passed to or returned from C functions by value; use a pointer like '*Point'",
+            "Parameter 'a' of 'arrays' can't be 'u8[16]' in C: C passes arrays as pointers; take a 'T[?]' or a pointer instead",
+            "Parameter 'p' of 'plain' can't be '*Plain' in C: 'Plain' isn't declared 'extern \"C\"', so its layout isn't guaranteed to match C's",
+            "'Handle' is opaque, so its size isn't known; use it through a pointer like '*Handle'",
+            "'Handle' is opaque, so its size isn't known; use it through a pointer like '*Handle'",
+            "'Handle' is opaque, so its size isn't known; use it through a pointer like '*Handle'",
+            "'Handle' is opaque, so its size isn't known; use it through a pointer like '*Handle'",
+            "Cannot apply '+' to '*Handle' and 'integer'",
+            "Cannot apply '++' to '*Handle'",
+        ]
+    );
+}
+
+#[test]
+fn streams_are_files() {
+    ok("import std::io::{FILE, fopen, fprintf, fclose};
+        fn f() -> s32 {
+            let stream: ?*FILE = fopen(\"out.txt\", \"w\");
+            if (stream == NULL) { return 1; }
+            fprintf(stream, \"%d\\n\", 1);
+            fclose(stream)
+        }");
+    assert_eq!(
+        messages("import std::io::fclose; fn f(p: *s32) { fclose(p); }"),
+        ["Expected '*FILE', found '*s32'"]
+    );
+}
+
+#[test]
+fn extern_c_globals() {
+    ok("import std::io::{stdout, stderr, fputs};
+        extern \"C\" let counter: s32;
+        extern \"C\" const limit: u64;
+        fn f() -> s32 { fputs(\"hi\", stdout); counter += 1; counter + limit as s32 }");
+
+    assert_eq!(
+        messages(
+            "struct Plain { x: s32 }
+            extern \"C\" let a: s32 = 1;
+            extern \"C\" let b: Plain;
+            extern \"C\" let c;
+            extern \"C\" const d: s32;
+            fn f() { extern \"C\" let e: s32; d = 2; }"
+        ),
+        [
+            "'a' is defined by C, so it can't be given a value here",
+            "Global 'b' can't be 'Plain' in C: 'Plain' isn't declared 'extern \"C\"', so its layout isn't guaranteed to match C's",
+            "Cannot infer a type for 'c'; give it a type or a value",
+            "'extern \"C\" let' declares a global that C defines, so it must be outside any function",
+            "Cannot assign to constant 'd'",
+        ]
+    );
+}

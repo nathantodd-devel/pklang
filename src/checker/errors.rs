@@ -130,6 +130,19 @@ pub enum CheckErrorKind {
     NullForNonNull(String),
     /// `?T` where `T` isn't a pointer or `T[?]`.
     CannotBeOptional(String),
+    /// A field of an `extern "C"` struct, or a parameter or result of an
+    /// `extern "C"` function, of a type C can't use there.
+    NotCCompatible {
+        what: String,
+        ty: String,
+        reason: String,
+    },
+    /// An opaque `extern "C" struct` used other than through a pointer.
+    OpaqueByValue(String),
+    /// `extern "C" let` inside a function.
+    MisplacedExternGlobal,
+    /// `extern "C" let x = ...`: C defines it, so it can't have a value.
+    ExternWithValue(String),
     /// Dereferencing, indexing or stepping a `?T`, as in `*p` or `p.x`.
     MaybeNullUse {
         action: &'static str,
@@ -320,6 +333,20 @@ impl fmt::Display for CheckErrorKind {
             Self::NullForNonNull(expected) => write!(
                 f,
                 "'{expected}' cannot be NULL; write '?{expected}' for one that may be"
+            ),
+            Self::NotCCompatible { what, ty, reason } => {
+                write!(f, "{what} can't be '{ty}' in C: {reason}")
+            }
+            Self::MisplacedExternGlobal => f.write_str(
+                "'extern \"C\" let' declares a global that C defines, so it must be outside any function",
+            ),
+            Self::ExternWithValue(name) => write!(
+                f,
+                "'{name}' is defined by C, so it can't be given a value here"
+            ),
+            Self::OpaqueByValue(name) => write!(
+                f,
+                "'{name}' is opaque, so its size isn't known; use it through a pointer like '*{name}'"
             ),
             Self::CannotBeOptional(found) => write!(
                 f,

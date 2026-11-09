@@ -259,20 +259,30 @@ pub enum ExpressionKind {
         variadic: bool,
         return_type: Option<TypeInfo>,
     },
-    /// `let x: T = v` or `const x: T = v`
+    /// `let x: T = v` or `const x: T = v`, or `extern "C" let x: T` for a
+    /// global that C code defines.
     LetExpression {
         public: bool,
         doc: Option<String>,
+        /// The `"C"` of `extern "C"`.
+        abi: Option<String>,
         constant: bool,
         name: String,
         typeinfo: Option<TypeInfo>,
         value: Option<Box<Expression>>,
     },
+    /// `struct Name { a: T }`, or `extern "C" struct Name { a: T }` for one
+    /// guaranteed to be laid out as C would, or `extern "C" struct Name;` for
+    /// an opaque C type only used through pointers, like `FILE`.
     StructDeclarationExpression {
         public: bool,
         doc: Option<String>,
+        /// The `"C"` of `extern "C"`.
+        abi: Option<String>,
         name: String,
         fields: Vec<Param>,
+        /// Declared without a body, as `extern "C" struct Name;`.
+        opaque: bool,
     },
     /// `enum Name: u8 { A = 1, B }`, with the backing type and values
     /// optional.
@@ -399,7 +409,7 @@ impl ExpressionKind {
         matches!(
             self,
             Self::FunctionDeclarationExpression { .. }
-                | Self::StructDeclarationExpression { .. }
+                | Self::StructDeclarationExpression { opaque: false, .. }
                 | Self::EnumDeclarationExpression { .. }
                 | Self::NamespaceExpression { .. }
                 | Self::BlockExpression { .. }

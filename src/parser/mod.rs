@@ -962,7 +962,8 @@ impl Parser {
         })
     }
 
-    /// `extern "C" fn name(a: T, ...) -> R`, without a body.
+    /// `extern "C" fn name(a: T, ...) -> R`, without a body, an
+    /// `extern "C" struct`, or an `extern "C" let` for a C global.
     fn parse_extern(&mut self) -> ParseResult<ExpressionKind> {
         let abi = match self.peek_token() {
             Some(Token {
@@ -972,7 +973,26 @@ impl Parser {
             _ => return Err(self.unexpected("an ABI string like \"C\"")),
         };
         self.position += 1;
-        self.expect_keyword(Keyword::Fn)?;
+        if self.eat_keyword(Keyword::Struct) {
+            return self.parse_extern_struct(abi);
+        }
+        let constant = match self.peek_keyword() {
+            Some(Keyword::Let) => Some(false),
+            Some(Keyword::Const) => Some(true),
+            _ => None,
+        };
+        if let Some(constant) = constant {
+            self.position += 1;
+            let mut kind = self.parse_let(constant)?;
+            if let ExpressionKind::LetExpression { abi: slot, .. } = &mut kind {
+                *slot = Some(abi);
+            }
+            return Ok(kind);
+        }
+        if self.peek_keyword() != Some(Keyword::Fn) {
+            return Err(self.unexpected("'fn', 'struct', 'let' or 'const'"));
+        }
+        self.position += 1;
         let name = self.expect_identifier()?;
 
         self.expect(Punctuation::LParen)?;
@@ -1037,6 +1057,7 @@ impl Parser {
         Ok(ExpressionKind::LetExpression {
             public: false,
             doc: None,
+            abi: None,
             constant,
             name,
             typeinfo,
@@ -1052,8 +1073,30 @@ impl Parser {
         Ok(ExpressionKind::StructDeclarationExpression {
             public: false,
             doc: None,
+            abi: None,
             name,
             fields,
+            opaque: false,
+        })
+    }
+
+    /// After `extern "C" struct`: `Name { a: T }`, or `Name` alone for an
+    /// opaque type.
+    fn parse_extern_struct(&mut self, abi: String) -> ParseResult<ExpressionKind> {
+        let name = self.expect_identifier()?;
+        let opaque = !self.eat(Punctuation::LBrace);
+        let fields = if opaque {
+            Vec::new()
+        } else {
+            self.parse_list(Punctuation::RBrace, Self::parse_param)?
+        };
+        Ok(ExpressionKind::StructDeclarationExpression {
+            public: false,
+            doc: None,
+            abi: Some(abi),
+            name,
+            fields,
+            opaque,
         })
     }
 

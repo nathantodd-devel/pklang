@@ -1,0 +1,31 @@
+// exit: 0
+import std::io::{FILE, stdin, stdout, stderr, fprintf, fputs, fflush, fileno, printf};
+import std::process::environ;
+import std::str::strncmp;
+
+// A C global declared here, rather than in the standard library
+extern "C" let optind: s32;
+
+fn say(stream: *FILE, text: u8[?]) {
+    fputs(text, stream);
+}
+
+fn main() -> s32 {
+    // Mixing printf and stdout keeps their order, since they're one stream
+    printf("one ");
+    say(stdout, "two ");
+    printf("three\n");
+    fprintf(stdout, "%d %d %d\n", fileno(stdin), fileno(stdout), fileno(stderr));
+    fflush(stdout);
+    say(stderr, "to stderr\n");
+
+    let found = false;
+    for (let i: usize = 0; environ[i] != NULL; i++) {
+        let entry = environ[i];
+        if (entry != NULL && strncmp(entry, "PATH=", 5) == 0) {
+            found = true;
+        }
+    }
+    printf("PATH set: %d, optind %d\n", found, optind);
+    0
+}

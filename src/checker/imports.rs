@@ -270,6 +270,8 @@ impl Checker {
             module: Some(key.1),
             position: definition.position,
             fields: Vec::new(),
+            extern_c: definition.extern_c,
+            opaque: definition.opaque,
         });
         let fields = definition
             .fields
@@ -388,6 +390,7 @@ impl Checker {
             global: true,
             module: Some(key.1),
             public: true,
+            c_name: info.c_name.clone(),
         });
         local
     }

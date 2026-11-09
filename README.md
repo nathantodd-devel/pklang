@@ -172,6 +172,8 @@ block's last expression, if it has no trailing `;`, is the block's value.
 | C function | `extern "C" fn printf(format: u8[?], ...) -> s32;`: defined elsewhere, called by its unmangled name; `...` takes any further arguments |
 | Variable | `let x: u32 = 1;` `const y = 2.5;` (type and value optional) |
 | Struct | `struct Point { x: f32, y: f32 }`, built with `Point { x: 1.0, y: 2.0 }` |
+| C global | `extern "C" let stdout: *FILE;`: a global C defines, used by its unmangled name; no value, outside any function (see [C structs](#c-structs)) |
+| C struct | `extern "C" struct Point { x: f64, y: f64 }`: guaranteed to be laid out as C would; `extern "C" struct FILE;` is opaque, used only through pointers (see [C structs](#c-structs)) |
 | Enum | `enum Color { Red, Green }` or `enum Flag: u8 { Read = 1, Write = 2 }`, used as `Color::Red` |
 | Enum with data | `enum Shape { Circle(f32), Rect { w: f32, h: f32 }, Empty }`, built as `Shape::Circle(1.0)` or `Shape::Rect { w: 1.0, h: 2.0 }` |
 | Generator | `fn evens(n: s32) -> iter s32 { ...; yield i; }`, looped over with `for x in evens(10) { ... }` |
@@ -282,6 +284,66 @@ clause, then the body, then the step; `continue` jumps to the step. The fourth
 clause must be a `let`, and its variable is visible in the body only. It's
 meant for containers with their own length and accessor functions, without
 needing a generator.
+
+### C structs
+
+`extern "C" struct` declares a struct that C code shares, and guarantees it's
+laid out exactly as C lays out the same fields: in order, each at its natural
+alignment, as on x86-64. The checker holds it to that. Every field has to be
+something C has a layout for: a number, `bool`, a pointer (`*T`, `?*T`,
+`T[?]`), a field-less enum, a fixed-size array of those, or another
+`extern "C"` struct. A plain struct, an enum whose variants carry data, an
+iterator, or a struct C can't see the inside of is an error:
+
+```rust
+extern "C" struct tm {
+    tm_sec: s32,
+    ...
+    tm_gmtoff: s64,
+    tm_zone: ?u8[?],
+}
+
+extern "C" fn gmtime_r(time: *s64, result: *tm) -> ?*tm;
+```
+
+The same goes for what an `extern "C" fn` takes and returns, with two more
+rules. Any struct it points to must be `extern "C"`, so a C function can't be
+handed a struct whose layout isn't guaranteed. Structs and fixed-size arrays
+can't be passed or returned by value: C passes structs in registers by rules
+minlang doesn't follow yet, and arrays as pointers, so take a `*T` or `T[?]`.
+
+Without a body, `extern "C" struct FILE;` is **opaque**: a C type whose
+contents are private to the C library. Its size isn't known, so it can only
+be used through a pointer. A `*FILE` can be passed around and compared, but
+not dereferenced, built, measured with `sizeof`, or stepped with `+`.
+`std::io` declares `FILE` this way, so streams are `*FILE` and `fopen`
+returns a `?*FILE`:
+
+```rust
+import std::io::{FILE, fopen, fprintf, fclose, stderr};
+
+let file: ?*FILE = fopen("out.txt", "w");
+if (file == NULL) {
+    fprintf(stderr, "can't open out.txt\n");
+    return 1;
+}
+fprintf(file, "%d\n", 42);
+fclose(file);
+```
+
+`extern "C" let` declares a global that C defines, like `stdout`. It's
+referred to by its C name, has a type but no value, and must be outside any
+function; its type follows the same rules as a struct field's.
+`extern "C" const` is the same, but can't be assigned. `std::io` declares
+`stdin`, `stdout` and `stderr` this way, and `std::process` declares
+`environ`. Writing to `stdout` with `fprintf` keeps its order with `printf`,
+since they're the same stream:
+
+```rust
+extern "C" let optind: s32; // getopt's
+
+fprintf(stdout, "%d\n", optind);
+```
 
 ## Modules
 
@@ -486,7 +548,8 @@ with a fix: `printf("%d", n)` with a `u64` `n` says to use `%llu`, and
 conversion, are flagged too.
 
 **C types:** `int` is `s32`, `long` is `s64`, `size_t` is `usize`, `double`
-is `f64` and `char *` is `u8[?]`. Other pointers (`void *`, `FILE *`,
+is `f64` and `char *` is `u8[?]`. `FILE *` is `*FILE`, and C structs are
+declared with [`extern "C" struct`](#c-structs). Other pointers (`void *`,
 `char **`) are `*void`, which accepts any pointer, reference or array and
 converts to any `*T` or `T[?]`. A pointer C may return or take as NULL is
 optional, a `?*void` or `?u8[?]`, which must be checked before it converts:

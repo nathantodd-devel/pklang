@@ -1499,3 +1499,63 @@ fn optional_takes_the_whole_type() {
     };
     assert!(matches!(**inner, TypeInfo::ArrayType { size: None, .. }));
 }
+
+#[test]
+fn extern_structs() {
+    let ast =
+        ok("pub extern \"C\" struct FILE; extern \"C\" struct Point { x: f64 } struct Plain {}");
+    let shapes: Vec<_> = ast
+        .iter()
+        .map(|item| match &item.kind {
+            ExpressionKind::StructDeclarationExpression {
+                public,
+                abi,
+                name,
+                fields,
+                opaque,
+                ..
+            } => (*public, abi.clone(), name.clone(), fields.len(), *opaque),
+            other => panic!("expected a struct, got {other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        shapes,
+        [
+            (true, Some("C".to_owned()), "FILE".to_owned(), 0, true),
+            (false, Some("C".to_owned()), "Point".to_owned(), 1, false),
+            (false, None, "Plain".to_owned(), 0, false),
+        ]
+    );
+}
+
+#[test]
+fn opaque_structs_need_a_semicolon() {
+    assert!(!errors("extern \"C\" struct FILE fn f() {}").is_empty());
+}
+
+#[test]
+fn extern_globals() {
+    let ast =
+        ok("pub extern \"C\" let stdout: *FILE; extern \"C\" const limit: s32; let plain = 1;");
+    let shapes: Vec<_> = ast
+        .iter()
+        .map(|item| match &item.kind {
+            ExpressionKind::LetExpression {
+                public,
+                abi,
+                constant,
+                name,
+                ..
+            } => (*public, abi.clone(), *constant, name.clone()),
+            other => panic!("expected a let, got {other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        shapes,
+        [
+            (true, Some("C".to_owned()), false, "stdout".to_owned()),
+            (false, Some("C".to_owned()), true, "limit".to_owned()),
+            (false, None, false, "plain".to_owned()),
+        ]
+    );
+}

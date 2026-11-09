@@ -348,12 +348,28 @@ impl<'a> Lowerer<'a> {
         let program = self.program;
         for (variable, info) in program.variables.iter().enumerate() {
             if info.module.is_some() {
-                self.module.external_globals.push(ExternalGlobal {
-                    name: self.global_name(variable),
-                    ty: self.ir_type(&info.ty),
-                });
+                self.declare_global(variable);
             }
         }
+    }
+
+    /// Declares variable `id` as defined elsewhere: by another module, or by
+    /// C for an `extern "C" let`. A C global may be declared by more than
+    /// one file, but is declared once.
+    fn declare_global(&mut self, variable: usize) {
+        let name = self.global_name(variable);
+        if self
+            .module
+            .external_globals
+            .iter()
+            .any(|global| global.name == name)
+        {
+            return;
+        }
+        let ty = self.ir_type(&self.program.variables[variable].ty);
+        self.module
+            .external_globals
+            .push(ExternalGlobal { name, ty });
     }
 
     fn declare(&mut self, name: &str, return_type: IrType, params: Vec<IrType>, variadic: bool) {
@@ -393,6 +409,9 @@ impl<'a> Lowerer<'a> {
 
     fn global_name(&self, variable: usize) -> String {
         let info = &self.program.variables[variable];
+        if let Some(c_name) = &info.c_name {
+            return c_name.clone();
+        }
         mangle::global(self.module_of(&info.module), &info.path, &info.name)
     }
 
@@ -405,6 +424,11 @@ impl<'a> Lowerer<'a> {
         let Some(&variable) = self.program.declarations.get(&item.id) else {
             return;
         };
+        // C defines it
+        if self.program.variables[variable].c_name.is_some() {
+            self.declare_global(variable);
+            return;
+        }
         let ty = self.program.variables[variable].ty.clone();
         let ir_type = self.ir_type(&ty);
 
