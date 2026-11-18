@@ -1,0 +1,178 @@
+import std::io::printf;
+import std::reflection::{TypeInfo, TypeKind, FieldInfo};
+
+reflect struct Point {
+    x: s32,
+    y: s32,
+}
+
+reflect enum Color {
+    Red,
+    Green,
+    Blue,
+}
+
+reflect enum Shape {
+    Circle(f32),
+    Rect { w: f32, h: f32 },
+    Empty,
+}
+
+reflect struct Sprite {
+    name: u8[?],
+    at: Point,
+    color: Color,
+    tags: u8[4],
+    next: ?*Sprite,
+}
+
+/// Prints a value of any reflected type, by walking its type information.
+fn describe(value: *any) {
+    let info = value._typeinfo;
+    printf("%s (%zu bytes): ", info.name, info.size);
+    show(value as *void, info);
+    printf("\n");
+}
+
+/// Prints the value at `at`, of the type `info` describes.
+fn show(at: *void, info: *TypeInfo) {
+    switch (info.kind) {
+        case TypeKind::Int {
+            if (info.size == 1) {
+                printf("%u", *(at as *u8));
+            } else if (info.size == 4) {
+                printf("%d", *(at as *s32));
+            } else {
+                printf("%lld", *(at as *s64));
+            }
+            break;
+        }
+        case TypeKind::Float {
+            if (info.size == 4) {
+                printf("%g", *(at as *f32));
+            } else {
+                printf("%g", *(at as *f64));
+            }
+            break;
+        }
+        case TypeKind::Struct {
+            let structure = info.structure;
+            if (structure == NULL) {
+                return;
+            }
+            printf("%s {", structure.name);
+            for (let i: usize = 0; i < structure.field_count; i++; let field = structure.fields[i]) {
+                printf(" %s: ", field.name);
+                show(at + field.offset, field.type);
+                printf(";");
+            }
+            printf(" }");
+            break;
+        }
+        case TypeKind::Enum {
+            let enumeration = info.enumeration;
+            if (enumeration == NULL) {
+                return;
+            }
+            let tag = *((at + enumeration.tag_offset) as *s32);
+            for (let i: usize = 0; i < enumeration.entry_count; i++; let entry = enumeration.entries[i]) {
+                if (entry.raw_value == tag as u64) {
+                    printf("%s::%s", enumeration.name, entry.name);
+                    for (let f: usize = 0; f < entry.field_count; f++; let field = entry.fields[f]) {
+                        printf(" %s=", field.name);
+                        show(at + field.offset, field.type);
+                    }
+                }
+            }
+            break;
+        }
+        case TypeKind::Array {
+            let element = info.element;
+            if (element == NULL) {
+                return;
+            }
+            printf("[");
+            for (let i: usize = 0; i < info.length; i++) {
+                if (i > 0) {
+                    printf(", ");
+                }
+                show(at + i * element.size, element);
+            }
+            printf("]");
+            break;
+        }
+        case TypeKind::UnsizedArray {
+            printf("\"%s\"", *(at as *(u8[?])));
+            break;
+        }
+        case TypeKind::Optional {
+            if (*(at as *?*void) == NULL) {
+                printf("NULL");
+            } else {
+                printf("(pointer)");
+            }
+            break;
+        }
+        default {
+            printf("?");
+        }
+    }
+}
+
+/// Turns a `*any` back into what it is, if it's a `Point`.
+fn as_point(value: *any) -> ?*Point {
+    if (value._typeinfo == typeinfo(Point)) {
+        return value as *Point;
+    }
+    NULL
+}
+
+let origin: Point;
+
+fn main() -> s32 {
+    let p = Point { x: 3, y: -4 };
+    let c = Color::Green;
+    let shape = Shape::Rect { w: 2.0, h: 1.5 };
+    let circle = Shape::Circle(0.5);
+    let sprite = Sprite {
+        name: "hero",
+        at: Point { x: 1, y: 2 },
+        color: Color::Blue,
+        tags: "abc",
+        next: NULL,
+    };
+
+    describe(&p);
+    describe(&c);
+    describe(&shape);
+    describe(&circle);
+    describe(&sprite);
+    describe(&origin);
+
+    // A reflected enum still works as a value
+    if (c == Color::Green) {
+        printf("c is green, %d\n", c as s32);
+    }
+    switch (c) {
+        case Color::Red { printf("red\n"); }
+        case Color::Green { printf("green\n"); break; }
+        default { printf("other\n"); }
+    }
+    switch (shape) {
+        case Shape::Rect { w, h } { printf("rect %g x %g\n", w, h); }
+        default {}
+    }
+
+    let found = as_point(&p);
+    if (found != NULL) {
+        printf("a point at %d, %d\n", found.x, found.y);
+    }
+    if (as_point(&c) == NULL) {
+        printf("a color isn't a point\n");
+    }
+
+    printf("x is at %zu, the header at 0\n", offsetof(Point, x));
+    printf("%s %s %s\n", typeinfo(s32).name, typeinfo(?*Sprite).name, typeinfo(u8[?]).name);
+    printf("same: %d\n", (p._typeinfo == sprite.at._typeinfo) as s32);
+    0
+}

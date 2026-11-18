@@ -119,7 +119,7 @@ fn programs_behave_the_same_optimized() {
 
 #[test]
 fn examples_produce_expected_output() {
-    let examples: Vec<_> = ["basic", "hello", "structs", "iterators"]
+    let examples: Vec<_> = ["basic", "hello", "structs", "iterators", "reflect"]
         .iter()
         .map(|name| PathBuf::from(format!("examples/{name}.pk")))
         .collect();

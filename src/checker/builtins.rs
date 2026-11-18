@@ -5,7 +5,7 @@
 use super::types::{IntType, Type};
 
 pub const PRIMITIVES: &[&str] = &[
-    "u8", "u16", "u32", "u64", "usize", "s8", "s16", "s32", "s64", "f32", "f64", "bool",
+    "u8", "u16", "u32", "u64", "usize", "s8", "s16", "s32", "s64", "f32", "f64", "bool", "any",
 ];
 
 pub fn primitive(name: &str) -> Option<Type> {
@@ -22,6 +22,7 @@ pub fn primitive(name: &str) -> Option<Type> {
         "f32" => Type::Float(32),
         "f64" => Type::Float(64),
         "bool" => Type::Bool,
+        "any" => Type::Any,
         _ => return None,
     })
 }

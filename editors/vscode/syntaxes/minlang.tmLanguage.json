@@ -85,7 +85,7 @@
           "name": "keyword.control.import.minlang"
         },
         {
-          "match": "\\b(pub|extern)\\b",
+          "match": "\\b(pub|extern|reflect)\\b",
           "name": "storage.modifier.minlang"
         },
         {
@@ -102,7 +102,7 @@
         },
         {
           "name": "keyword.operator.cast.minlang",
-          "match": "\\b(as|sizeof|alignof|countof|offsetof)\\b"
+          "match": "\\b(as|sizeof|alignof|countof|offsetof|typeinfo)\\b"
         },
         {
           "name": "storage.modifier.iter.minlang",
@@ -118,7 +118,7 @@
       "patterns": [
         {
           "name": "support.type.primitive.minlang",
-          "match": "\\b(u8|u16|u32|u64|usize|s8|s16|s32|s64|f32|f64|bool)\\b"
+          "match": "\\b(u8|u16|u32|u64|usize|s8|s16|s32|s64|f32|f64|bool|any)\\b"
         }
       ]
     },

@@ -1683,3 +1683,86 @@ fn extern_c_globals() {
         ]
     );
 }
+
+// -----------------------------------------------------------------------------
+// Reflection
+// -----------------------------------------------------------------------------
+
+const REFLECTED: &str = "reflect struct Point { x: s32, y: s32 }\nreflect enum Color { Red, Green }\nstruct Plain { x: s32 }\n";
+
+fn check_reflected(body: &str) -> Vec<String> {
+    check(&format!(
+        "{REFLECTED}fn f(p: Point, c: Color, plain: Plain) {{\n{body}\n}}"
+    ))
+    .into_iter()
+    .map(|error| error.split(": ").skip(1).collect::<Vec<_>>().join(": "))
+    .collect()
+}
+
+fn ok_reflected(body: &str) {
+    let errors = check_reflected(body);
+    assert!(
+        errors.is_empty(),
+        "expected {body:?} to check, got {errors:#?}"
+    );
+}
+
+#[test]
+fn reflected_values_convert_to_any() {
+    ok_reflected("let a: *any = &p; let b: &any = &c; let o: ?*any = &p;");
+    ok_reflected("let info: *std::reflection::TypeInfo = p._typeinfo; c._typeinfo;");
+    ok_reflected("let a: *any = &p; a._typeinfo; let back = a as *Point; back.x;");
+    ok_reflected("let point = Point { x: 1, y: 2 }; point.y;");
+    ok_reflected("let same = p._typeinfo == typeinfo(Point); typeinfo(s32); typeinfo(void);");
+    ok_reflected("c == Color::Red; c as s32;");
+    ok("reflect extern \"C\" struct Pair { a: s32, b: s32 }");
+}
+
+#[test]
+fn only_reflected_values_convert_to_any() {
+    let errors = check_reflected("let a: *any = &plain;");
+    assert!(errors[0].contains("Expected '*any'"), "{errors:?}");
+    let errors = check_reflected("let n = 1; let a: *any = &n;");
+    assert!(errors[0].contains("Expected '*any'"), "{errors:?}");
+    // A pointer isn't a reference
+    let errors = check_reflected("let pointer: *Point = &p; let a: &any = pointer;");
+    assert!(errors[0].contains("Expected '&any'"), "{errors:?}");
+}
+
+#[test]
+fn any_is_only_used_through_pointers() {
+    let errors = check_reflected("let a: any;");
+    assert!(errors[0].contains("'any' is opaque"), "{errors:?}");
+    let errors = check_reflected("let a: *any = &p; *a;");
+    assert!(errors[0].contains("'any' is opaque"), "{errors:?}");
+    let errors = check_reflected("let a: *any = &p; a.x;");
+    assert!(
+        errors[0].contains("no field 'x'") || errors[0].contains("'x'"),
+        "{errors:?}"
+    );
+}
+
+#[test]
+fn typeinfo_field_is_set_automatically() {
+    let errors = check_reflected("p._typeinfo = typeinfo(Point);");
+    assert!(errors[0].contains("can't be assigned"), "{errors:?}");
+    let errors = check_reflected("let q = Point { _typeinfo: typeinfo(Point), x: 1, y: 2 };");
+    assert!(errors[0].contains("can't be assigned"), "{errors:?}");
+    let errors = check_reflected("plain._typeinfo;");
+    assert!(errors[0].contains("_typeinfo"), "{errors:?}");
+
+    let errors = check("reflect struct Bad { _typeinfo: s32 }");
+    assert!(
+        errors[0].contains("'_typeinfo' field of its own"),
+        "{errors:?}"
+    );
+    let errors = check("reflect extern \"C\" struct Hidden;");
+    assert!(errors[0].contains("can't be 'reflect'"), "{errors:?}");
+}
+
+#[test]
+fn reflected_enums_are_not_c_integers() {
+    let errors = check(&format!("{REFLECTED}extern \"C\" fn take(c: Color);"));
+    assert!(errors[0].contains("is 'reflect'"), "{errors:?}");
+    ok(&format!("{REFLECTED}extern \"C\" fn take(c: *Color);"));
+}

@@ -472,7 +472,47 @@ fn pub_declarations() {
 
     assert_eq!(
         errors("pub if (a) {}"),
-        ["stdin:1:5: Expected 'fn', 'extern', 'let', 'const', 'struct' or 'enum', but got 'if'"]
+        [
+            "stdin:1:5: Expected 'fn', 'extern', 'let', 'const', 'struct', 'enum' or 'reflect', but got 'if'"
+        ]
+    );
+}
+
+#[test]
+fn reflect_declarations() {
+    let ast = ok(
+        "pub reflect struct P { x: s32 } reflect enum E { A } reflect extern \"C\" struct C { x: s32 } struct Q {}",
+    );
+    let flags: Vec<(bool, bool)> = ast
+        .iter()
+        .map(|item| match &item.kind {
+            ExpressionKind::StructDeclarationExpression {
+                public, reflected, ..
+            }
+            | ExpressionKind::EnumDeclarationExpression {
+                public, reflected, ..
+            } => (*public, *reflected),
+            _ => panic!("expected a declaration"),
+        })
+        .collect();
+    assert_eq!(
+        flags,
+        [(true, true), (false, true), (false, true), (false, false)]
+    );
+
+    let ast = ok("typeinfo(*Point);");
+    assert!(matches!(
+        &ast[0].kind,
+        ExpressionKind::TypeInfoExpression { typeinfo } if typeinfo.to_string() == "*Point"
+    ));
+
+    assert_eq!(
+        errors("reflect fn f() {}"),
+        ["stdin:1:9: Expected 'struct', 'enum' or 'extern' after 'reflect', but got 'fn'"]
+    );
+    assert_eq!(
+        errors("reflect extern \"C\" fn f();"),
+        ["stdin:1:20: Expected 'struct' after 'reflect extern', but got 'fn'"]
     );
 }
 

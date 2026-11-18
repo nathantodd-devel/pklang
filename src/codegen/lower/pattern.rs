@@ -87,8 +87,12 @@ impl<'a> Lowerer<'a> {
                     }
                     _ => {
                         let ir_type = self.ir_type(ty);
-                        let current = self.load(ir_type, ptr);
-                        let expected = self.expr_as(value, ty);
+                        let mut current = self.load(ir_type, ptr);
+                        let mut expected = self.expr_as(value, ty);
+                        if let Type::Enum(enum_id) = ty {
+                            current = self.enum_tag(current, *enum_id);
+                            expected = self.enum_tag(expected, *enum_id);
+                        }
                         self.compare(BinaryOperator::Eq, ty, current, expected)
                     }
                 };
@@ -151,15 +155,16 @@ impl<'a> Lowerer<'a> {
     /// Whether the enum value at `ptr` holds variant `index`.
     fn tag_matches(&mut self, enum_id: usize, index: usize, ptr: &Value) -> Typed {
         let discriminant = self.discriminants[enum_id][index];
-        let (tag_type, tag) = match self.enum_layouts[enum_id].clone() {
+        let layout = self.enum_layouts[enum_id].clone();
+        let (tag_type, tag) = match &layout {
             EnumLayout::Plain(tag_type) => {
                 let tag = self.load(tag_type.clone(), ptr);
-                (tag_type, tag)
+                (tag_type.clone(), tag)
             }
             EnumLayout::Tagged { name, tag, .. } => {
-                let tag_ptr = self.field_ptr(IrType::Named(name), ptr, 0);
+                let tag_ptr = self.field_ptr(IrType::Named(name.clone()), ptr, layout.tag_index());
                 let value = self.load(tag.clone(), &tag_ptr);
-                (tag, value)
+                (tag.clone(), value)
             }
         };
 
@@ -177,10 +182,11 @@ impl<'a> Lowerer<'a> {
     /// The address of field `field` of variant `index`'s payload, in the enum
     /// value at `ptr`.
     fn payload_field(&mut self, enum_id: usize, index: usize, ptr: &Value, field: usize) -> Value {
-        let EnumLayout::Tagged { name, payloads, .. } = self.enum_layouts[enum_id].clone() else {
+        let layout = self.enum_layouts[enum_id].clone();
+        let EnumLayout::Tagged { name, payloads, .. } = &layout else {
             return ptr.clone();
         };
-        let payload_ptr = self.field_ptr(IrType::Named(name), ptr, 1);
+        let payload_ptr = self.field_ptr(IrType::Named(name.clone()), ptr, layout.payload_index());
         let payload_type = payloads[index]
             .clone()
             .unwrap_or(IrType::Struct(Vec::new()));

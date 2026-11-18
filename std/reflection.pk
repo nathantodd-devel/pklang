@@ -1,0 +1,108 @@
+//! Run-time type information. A struct or enum declared `reflect` starts with a `_typeinfo: *TypeInfo` field, set when a value is built, so code that takes a `*any` can find out what it was handed. `typeinfo(T)` is the `*TypeInfo` of any type. Everything here is laid out as C lays it out.
+
+namespace std::reflection {
+    /// What sort of type a `TypeInfo` describes, which says which of its
+    /// fields mean something.
+    pub enum TypeKind {
+        Void,
+        Bool,
+        Int,
+        Float,
+        /// `structure` is set.
+        Struct,
+        /// `enumeration` is set.
+        Enum,
+        /// `*T`: `element` is `T`.
+        Pointer,
+        /// `&T`: `element` is `T`.
+        Reference,
+        /// `?T`: `element` is the `*T` or `T[?]` it is once checked.
+        Optional,
+        /// `T[N]`: `element` is `T` and `length` is `N`.
+        Array,
+        /// `T[?]`, a pointer to the first of any number of `T`: `element` is
+        /// `T`.
+        UnsizedArray,
+        /// `iter T`: `element` is `T`.
+        Iterator,
+    }
+
+    /// The built-in types, for the `builtin` of a `Void`, `Bool`, `Int` or
+    /// `Float` type and the backing type of an enum.
+    pub enum BuiltinType {
+        U8,
+        U16,
+        U32,
+        U64,
+        Usize,
+        S8,
+        S16,
+        S32,
+        S64,
+        F32,
+        F64,
+        Bool,
+        Void,
+    }
+
+    /// A field of a struct, or of an enum variant's data.
+    pub extern "C" struct FieldInfo {
+        /// Its name. A tuple variant's fields are named "0", "1" and so on.
+        name: u8[?],
+        type: *TypeInfo,
+        /// Bytes from the start of the struct or enum value.
+        offset: usize,
+    }
+
+    pub extern "C" struct StructInfo {
+        name: u8[?],
+        /// The fields as declared, without `_typeinfo`.
+        field_count: usize,
+        fields: FieldInfo[?],
+    }
+
+    pub extern "C" struct EnumEntryInfo {
+        name: u8[?],
+        /// The variant's value, as `as u64` would give it.
+        raw_value: u64,
+        /// The fields of a variant that carries data; 0 for one that doesn't.
+        field_count: usize,
+        fields: FieldInfo[?],
+    }
+
+    pub extern "C" struct EnumInfo {
+        name: u8[?],
+        /// The type the variant's value is stored as.
+        underlying_type: BuiltinType,
+        /// Where the variant's value is, in bytes from the start of an enum
+        /// value: after `_typeinfo` for a `reflect enum`.
+        tag_offset: usize,
+        entry_count: usize,
+        entries: EnumEntryInfo[?],
+    }
+
+    /// Describes a type. There's one per type in a program, so two types are
+    /// the same if their `*TypeInfo`s are equal.
+    pub extern "C" struct TypeInfo {
+        kind: TypeKind,
+        /// The type as it's written in source, like "s32" or "*geo::Point".
+        name: u8[?],
+        size: usize,
+        alignment: usize,
+        /// Whether values start with `_typeinfo`, so a pointer to one can be
+        /// passed as a `*any`.
+        reflected: bool,
+        /// Which built-in type a `Void`, `Bool`, `Int` or `Float` is, or an
+        /// enum's backing type; `Void` for the rest.
+        builtin: BuiltinType,
+        /// For a `Struct`.
+        structure: ?*StructInfo,
+        /// For an `Enum`.
+        enumeration: ?*EnumInfo,
+        /// For a `Pointer`, `Reference`, `Optional`, `Array`, `UnsizedArray`
+        /// or `Iterator`: the type pointed to, held or yielded.
+        element: ?*TypeInfo,
+        /// For an `Array`: how many elements it holds.
+        length: usize,
+    }
+}

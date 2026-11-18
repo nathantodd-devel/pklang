@@ -230,6 +230,10 @@ pub enum ExpressionKind {
         typeinfo: TypeInfo,
         field: String,
     },
+    /// `typeinfo(T)`: the `*std::reflection::TypeInfo` describing `T`.
+    TypeInfoExpression {
+        typeinfo: TypeInfo,
+    },
     /// A name, possibly namespaced: `x`, `std::io::printf`.
     IdentifierExpression {
         name: String,
@@ -283,12 +287,16 @@ pub enum ExpressionKind {
         fields: Vec<Param>,
         /// Declared without a body, as `extern "C" struct Name;`.
         opaque: bool,
+        /// Declared `reflect`: values start with a `_typeinfo` field.
+        reflected: bool,
     },
     /// `enum Name: u8 { A = 1, B }`, with the backing type and values
     /// optional.
     EnumDeclarationExpression {
         public: bool,
         doc: Option<String>,
+        /// Declared `reflect`: values start with a `_typeinfo` field.
+        reflected: bool,
         name: String,
         backing_type: Option<TypeInfo>,
         variants: Vec<EnumVariant>,

@@ -1,0 +1,14 @@
+Point (16 bytes): Point { x: 3; y: -4; }
+Color (16 bytes): Color::Green
+Shape (24 bytes): Shape::Rect w=2 h=1.5
+Shape (24 bytes): Shape::Circle 0=0.5
+Sprite (64 bytes): Sprite { name: "hero"; at: Point { x: 1; y: 2; }; color: Color::Blue; tags: [97, 98, 99, 0]; next: NULL; }
+Point (16 bytes): Point { x: 0; y: 0; }
+c is green, 1
+green
+rect 2 x 1.5
+a point at 3, -4
+a color isn't a point
+x is at 8, the header at 0
+s32 ?*Sprite u8[?]
+same: 1

@@ -176,6 +176,7 @@ block's last expression, if it has no trailing `;`, is the block's value.
 | C struct | `extern "C" struct Point { x: f64, y: f64 }`: guaranteed to be laid out as C would; `extern "C" struct FILE;` is opaque, used only through pointers (see [C structs](#c-structs)) |
 | Enum | `enum Color { Red, Green }` or `enum Flag: u8 { Read = 1, Write = 2 }`, used as `Color::Red` |
 | Enum with data | `enum Shape { Circle(f32), Rect { w: f32, h: f32 }, Empty }`, built as `Shape::Circle(1.0)` or `Shape::Rect { w: 1.0, h: 2.0 }` |
+| Reflected | `reflect struct Point { ... }` `reflect enum Color { ... }`: values start with `_typeinfo`, and a `*Point` converts to a `*any` (see [Reflection](#reflection)) |
 | Generator | `fn evens(n: s32) -> iter s32 { ...; yield i; }`, looped over with `for x in evens(10) { ... }` |
 | If | `if (a) { ... } else if (b) { ... } else { ... }` |
 | Switch | `switch (x) { case (1) { ...; break; } default { ... } }` (cases fall through without `break`, as in C) |
@@ -191,6 +192,7 @@ block's last expression, if it has no trailing `;`, is the block's value.
 | Assignment | `x = 1;` and compound forms `+=` `-=` `*=` `/=` `%=` `&=` `\|=` `^=` `<<=` `>>=` |
 | Cast | `x as u8` |
 | Sizes | `sizeof(Point)` `sizeof(buffer)` `alignof(f64)` `countof(buffer)` (elements of a `T[N]`) `offsetof(Point, y)`: `usize` constants, laid out as C does on x86-64. They take a type or a value, whose type is measured without evaluating it; a name that's both is the value |
+| Type information | `typeinfo(Point)` `typeinfo(*u8)`: the `*std::reflection::TypeInfo` describing a type (see [Reflection](#reflection)) |
 | Pointer arithmetic | `p + n` `p - n` `p += n` `p++` step by elements of `*T` or `T[?]` (bytes for `*void`, as in GCC); `p - q` is how many elements apart they are, an `s64` |
 | Block | `{ strcat(@, "hi"); @ }`, where `@` is the value being initialized |
 | Literals | `42` `0xffu8` `2.5f32` `'a'` `'\n'` `"text"` `true` `false` `NULL` |
@@ -198,7 +200,8 @@ block's last expression, if it has no trailing `;`, is the block's value.
 | Null check | `if (p == NULL) { ... }`: `NULL` is a `?*void`, so it compares with any pointer and converts to any `?*T` or `?T[?]`, but not to a `*T` or `T[?]` (references can't be null either) |
 
 The built-in types are `u8` `u16` `u32` `u64` `usize` `s8` `s16` `s32` `s64`
-`f32` `f64` and `bool`; they need no import. Types are named (`s32`, `types::Foo`), pointers (`*T`, or `*void` for any pointer), optional pointers (`?*T` or `?T[?]`, which may be NULL), references (`&T`),
+`f32` `f64` and `bool`, plus `any`, which only appears behind a pointer (see
+[Reflection](#reflection)); they need no import. Types are named (`s32`, `types::Foo`), pointers (`*T`, or `*void` for any pointer), optional pointers (`?*T` or `?T[?]`, which may be NULL), references (`&T`),
 iterators (`iter T`, returned by generators) or arrays (`T[N]`, or `T[?]` for
 unknown size). `iter` takes the whole type to its right, so `iter u8[4]` yields
 arrays; write `(iter u8)[4]` for an array of iterators. In a `let`, an array type may
@@ -344,6 +347,70 @@ extern "C" let optind: s32; // getopt's
 
 fprintf(stdout, "%d\n", optind);
 ```
+
+## Reflection
+
+`reflect` in front of a `struct`, `enum` or `extern "C" struct` makes its
+values carry their type. Every value starts with a hidden first field,
+`_typeinfo`, pointing at the `std::reflection::TypeInfo` that describes the
+type. It's set whenever a value is built, by a struct literal or a variant,
+and it can be read but not assigned. The declared fields follow it, so
+`offsetof(Point, x)` is 8:
+
+```rust
+reflect struct Point { x: s32, y: s32 }   // { _typeinfo, x, y }
+reflect enum Color { Red, Green, Blue }   // { _typeinfo, the variant }
+reflect enum Shape { Circle(f32), Empty } // { _typeinfo, the variant, its data }
+```
+
+A reflected enum still works as a value: `==`, `switch`, `as s32` and
+passing it to `printf` all use its variant. C sees it as a struct, so an
+`extern "C" fn` takes a `*Color`, or `c as s32`.
+
+**`any`** is the built-in type of "some reflected value". It's only used behind
+a pointer: a `*T` or `&T` converts to a `*any` (and a `&T` to a `&any`)
+whenever `T` is reflected, so one function can take any of them. It can't be
+dereferenced; read its `_typeinfo` to find out what it is, then cast it back:
+
+```rust
+import std::reflection::TypeInfo;
+
+fn describe(value: *any) {
+    let info: *TypeInfo = value._typeinfo;
+    printf("a %s of %zu bytes\n", info.name, info.size);
+    if (value._typeinfo == typeinfo(Point)) {
+        let point = value as *Point;
+        printf("at %d, %d\n", point.x, point.y);
+    }
+}
+
+describe(&Point { x: 1, y: 2 });
+describe(&Color::Green);
+```
+
+**`typeinfo(T)`** is the `*TypeInfo` of any type, reflected or not:
+`typeinfo(s32)`, `typeinfo(?*Point)`, `typeinfo(u8[4])`. There's one
+`TypeInfo` per type in a program, so two types are the same exactly when
+their `*TypeInfo`s are equal. That holds across files, including ones
+compiled separately with `build -c`.
+
+**`std::reflection`** (in [`std/reflection.pk`](std/reflection.pk)) declares
+the descriptions, as `extern "C"` structs so C code can read them too:
+
+| Type | Holds |
+|---|---|
+| `TypeInfo` | `kind`, `name` ("`*geo::Point`"), `size`, `alignment`, `reflected`, `builtin`, and depending on `kind`: `structure`, `enumeration`, or `element` and `length` |
+| `TypeKind` | `Void` `Bool` `Int` `Float` `Struct` `Enum` `Pointer` `Reference` `Optional` `Array` `UnsizedArray` `Iterator` |
+| `BuiltinType` | `U8` … `U64` `Usize` `S8` … `S64` `F32` `F64` `Bool` `Void` |
+| `StructInfo` | `name`, `field_count` and `fields`, without `_typeinfo` |
+| `FieldInfo` | `name`, `type` (a `*TypeInfo`) and `offset` in bytes |
+| `EnumInfo` | `name`, `underlying_type`, `tag_offset` (where the variant is stored), `entry_count` and `entries` |
+| `EnumEntryInfo` | `name`, `raw_value`, and the `fields` of a variant with data, at offsets from the start of the enum value; a tuple variant's are named `0`, `1`… |
+
+minlang has no unions, so where C would put the per-kind details in one,
+`TypeInfo` has a field for each, set for the kinds that use it and `NULL`
+otherwise. [`examples/reflect.pk`](examples/reflect.pk) prints any reflected
+value by walking these.
 
 ## Modules
 
@@ -534,6 +601,7 @@ namespace std::mem {
 | `std::math` | `math.h`, each with an `f32` version ending in `f`, and `abs`, `rand` |
 | `std::process` | `exit`, `abort`, `system`, `getenv`, `getpid`, `fork`… |
 | `std::time` | `time`, `clock`, `sleep`, `usleep` |
+| `std::reflection` | `TypeInfo` and the rest of the [type descriptions](#reflection) |
 
 **Every file sees all of it**, as a prelude: `std::mem::malloc(16)` needs no
 import, and `import std::mem::{malloc, free};` gives the bare names. A
@@ -586,6 +654,8 @@ feature compiles a stub of that backend; see `src/codegen/inkwell.rs`.
 | `struct` | a named struct type, e.g. `%"structs::Point"` |
 | `enum` without data | its backing integer (`i32` by default) |
 | `enum` with data | `{ tag, payload }`, the payload sized for the largest variant |
+| `reflect` struct or enum | the same with a `ptr` to its `TypeInfo` first: `{ ptr, x, y }`, `{ ptr, tag }`, `{ ptr, tag, payload }` |
+| `TypeInfo` of a type | a `linkonce_odr` constant `@_ZTI<type>`, as C++ names its type information, defined by every module using it and merged by the linker |
 | `iter T` | a coroutine handle (`ptr`) |
 
 **Generators** are LLVM coroutines. Calling one allocates its frame with
@@ -638,7 +708,8 @@ src/
                imports.rs (copying in what other files export),
                builtins.rs (built-in types and modules), errors.rs
   codegen/     Code generation: ir.rs (backend-neutral IR), lower/ (lowering:
-               expressions, control flow, switch patterns, generators),
+               expressions, control flow, switch patterns, generators,
+               reflect.rs for type information),
                text.rs (.ll backend), inkwell.rs (feature-gated stub),
                mangle.rs (symbol names), layout.rs (sizes and alignment),
                driver.rs (runs clang)

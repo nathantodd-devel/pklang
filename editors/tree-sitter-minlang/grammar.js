@@ -24,7 +24,7 @@ const PREC = {
 };
 
 const PRIMITIVES = [
-  'u8', 'u16', 'u32', 'u64', 'usize', 's8', 's16', 's32', 's64', 'f32', 'f64', 'bool',
+  'u8', 'u16', 'u32', 'u64', 'usize', 's8', 's16', 's32', 's64', 'f32', 'f64', 'bool', 'any',
 ];
 
 const commaSep = (rule) => optional(seq(rule, repeat(seq(',', rule)), optional(',')));
@@ -129,10 +129,12 @@ module.exports = grammar({
     parameter: ($) => seq(field('name', $.identifier), ':', field('type', $._type)),
 
     // `extern "C" struct Name { ... }` is laid out as C would, and
-    // `extern "C" struct Name;` is opaque
+    // `extern "C" struct Name;` is opaque. `reflect` starts its values with
+    // `_typeinfo`.
     struct_item: ($) =>
       seq(
         optional('pub'),
+        optional('reflect'),
         optional(seq('extern', field('abi', $.string_literal))),
         'struct',
         field('name', $._type_identifier),
@@ -147,6 +149,7 @@ module.exports = grammar({
     enum_item: ($) =>
       seq(
         optional('pub'),
+        optional('reflect'),
         'enum',
         field('name', $._type_identifier),
         optional(seq(':', field('backing_type', $._type))),
@@ -239,6 +242,7 @@ module.exports = grammar({
         $.null_literal,
         $.layout_expression,
         $.offsetof_expression,
+        $.typeinfo_expression,
         $.parenthesized_expression,
         $.unary_expression,
         $.binary_expression,
@@ -340,6 +344,9 @@ module.exports = grammar({
         field('operand', choice(prec.dynamic(1, $._expression), $._type)),
         ')',
       ),
+
+    // `typeinfo(T)`: the `*std::reflection::TypeInfo` describing `T`
+    typeinfo_expression: ($) => seq('typeinfo', '(', field('type', $._type), ')'),
 
     offsetof_expression: ($) =>
       seq(

@@ -91,6 +91,10 @@ pub enum Type {
         element: Box<Type>,
         size: Option<u64>,
     },
+    /// `any`: whatever a `reflect` struct or enum is. It's only used through
+    /// pointers (`*any`, `&any`), which any pointer to a reflected value
+    /// converts to; the value they point at starts with `_typeinfo`.
+    Any,
     /// The "value" of something that produces none, like a call to a function
     /// without a return type.
     Void,

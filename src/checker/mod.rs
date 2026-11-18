@@ -56,6 +56,9 @@ pub struct StructDef {
     /// Declared `extern "C" struct Name;`, without fields: a C type like
     /// `FILE` whose layout is private, only used through pointers.
     pub opaque: bool,
+    /// Declared `reflect`: its first field is `_typeinfo`, a pointer to its
+    /// `std::reflection::TypeInfo`, set whenever a value is built.
+    pub reflected: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -88,6 +91,9 @@ pub struct EnumDef {
     /// Each variant's value: its `= value`, or one more than the previous
     /// variant's (starting at 0), as in C.
     pub discriminants: Vec<BigInt>,
+    /// Declared `reflect`: its values start with `_typeinfo`, a pointer to
+    /// its `std::reflection::TypeInfo`, followed by the variant.
+    pub reflected: bool,
 }
 
 impl EnumDef {
@@ -187,6 +193,24 @@ pub enum Resolution {
     Struct(usize),
 }
 
+/// The field at the start of every value of a `reflect` struct or enum,
+/// pointing at its `std::reflection::TypeInfo`.
+pub const TYPEINFO_FIELD: &str = "_typeinfo";
+
+/// The local ids of the types in `std::reflection` that describe types, for
+/// generating them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReflectionTypes {
+    pub type_info: usize,
+    pub field_info: usize,
+    pub struct_info: usize,
+    pub enum_info: usize,
+    pub entry_info: usize,
+    /// Enums
+    pub type_kind: usize,
+    pub builtin_type: usize,
+}
+
 /// What the checker learned about a program that passed, keyed by the ids
 /// of expressions and patterns, for code generation.
 #[derive(Debug, Clone, Default)]
@@ -209,6 +233,10 @@ pub struct CheckedProgram {
     pub layouts: HashMap<usize, Type>,
     /// For binary operators and compound assignments on pointers.
     pub pointer_arithmetic: HashMap<usize, PointerArithmetic>,
+    /// For `typeinfo(T)`, the type described.
+    pub type_infos: HashMap<usize, Type>,
+    /// The types describing types, if the program uses reflection.
+    pub reflection: Option<ReflectionTypes>,
     pub variables: Vec<VariableInfo>,
     pub structs: Vec<StructDef>,
     pub enums: Vec<EnumDef>,
@@ -716,6 +744,7 @@ impl Checker {
                     abi,
                     name,
                     opaque,
+                    reflected,
                     ..
                 } => {
                     if let Some(abi) = abi
@@ -733,12 +762,18 @@ impl Checker {
                         fields: Vec::new(),
                         extern_c: abi.is_some(),
                         opaque: *opaque,
+                        reflected: *reflected,
                     });
                     self.declare(name, Symbol::Struct(id), position);
                     self.export(*public, name, Export::Struct(id), position);
                     declared.push((self.namespace.clone(), Item::Struct(item, id)));
                 }
-                ExpressionKind::EnumDeclarationExpression { public, name, .. } => {
+                ExpressionKind::EnumDeclarationExpression {
+                    public,
+                    name,
+                    reflected,
+                    ..
+                } => {
                     let id = self.program.enums.len();
                     let path = self.item_path(name);
                     self.program.enums.push(EnumDef {
@@ -749,6 +784,7 @@ impl Checker {
                         backing_type: None,
                         variants: Vec::new(),
                         discriminants: Vec::new(),
+                        reflected: *reflected,
                     });
                     self.declare(name, Symbol::Enum(id), position);
                     self.export(*public, name, Export::Enum(id), position);
@@ -814,7 +850,20 @@ impl Checker {
         match item {
             Item::Struct(item, id) => {
                 if let ExpressionKind::StructDeclarationExpression { fields, .. } = &item.kind {
-                    self.program.structs[id].fields = self.resolve_fields(fields, item.position);
+                    let mut resolved = self.resolve_fields(fields, item.position);
+                    let definition = &self.program.structs[id];
+                    if definition.reflected {
+                        if definition.opaque {
+                            let name = definition.name.clone();
+                            self.error(CheckErrorKind::ReflectOpaque(name), item.position);
+                        }
+                        if resolved.iter().any(|(name, _)| name == TYPEINFO_FIELD) {
+                            self.error(CheckErrorKind::TypeInfoField, item.position);
+                        }
+                        let header = self.type_info_pointer(item.position);
+                        resolved.insert(0, (TYPEINFO_FIELD.to_owned(), header));
+                    }
+                    self.program.structs[id].fields = resolved;
                 }
             }
             Item::Enum(item, id) => {
@@ -825,6 +874,9 @@ impl Checker {
                 } = &item.kind
                 {
                     self.declare_enum(id, backing_type.as_ref(), variants, item.position);
+                    if self.program.enums[id].reflected {
+                        self.type_info_pointer(item.position);
+                    }
                 }
             }
             Item::Function(item, id) => {
@@ -1169,19 +1221,22 @@ impl Checker {
     /// the declaration the type appears in.
     fn resolve_type(&mut self, typeinfo: &TypeInfo, position: Location) -> Type {
         let ty = self.resolve_type_inner(typeinfo, position);
-        if let Some(id) = self.opaque_value(&ty) {
-            let name = self.program.structs[id].name.clone();
+        if let Some(name) = self.opaque_value(&ty) {
             self.error(CheckErrorKind::OpaqueByValue(name), position);
             return Type::Unknown;
         }
         ty
     }
 
-    /// The opaque struct that a value of `ty` holds directly, not through a
-    /// pointer, if there is one: its size isn't known.
-    fn opaque_value(&self, ty: &Type) -> Option<usize> {
+    /// The name of the opaque type that a value of `ty` holds directly, not
+    /// through a pointer, if there is one: an opaque struct or `any`, whose
+    /// size isn't known.
+    fn opaque_value(&self, ty: &Type) -> Option<String> {
         match ty {
-            Type::Struct(id) if self.program.structs[*id].opaque => Some(*id),
+            Type::Struct(id) if self.program.structs[*id].opaque => {
+                Some(self.program.structs[*id].name.clone())
+            }
+            Type::Any => Some("any".to_owned()),
             Type::Array { element: inner, .. } | Type::Iterator(inner) => self.opaque_value(inner),
             _ => None,
         }
@@ -1242,12 +1297,19 @@ impl Checker {
             }
             Type::Enum(id) => {
                 let definition = &self.program.enums[*id];
-                definition.has_data().then(|| {
-                    format!(
+                if definition.has_data() {
+                    Some(format!(
                         "'{}' has variants with data, which C has no layout for",
                         definition.name
-                    )
-                })
+                    ))
+                } else if definition.reflected && !in_struct {
+                    Some(format!(
+                        "'{}' is 'reflect', so it's a struct of its '_typeinfo' and value; pass a pointer like '*{}', or the value 'as' an integer",
+                        definition.name, definition.name
+                    ))
+                } else {
+                    None
+                }
             }
             Type::Iterator(_) => Some("C has no iterators".to_owned()),
             _ => None,
@@ -1329,6 +1391,17 @@ impl Checker {
 }
 
 impl CheckedProgram {
+    /// Whether values of `ty` start with `_typeinfo`: it's a `reflect` struct
+    /// or enum, or `any`.
+    pub fn reflected(&self, ty: &Type) -> bool {
+        match ty {
+            Type::Struct(id) => self.structs[*id].reflected,
+            Type::Enum(id) => self.enums[*id].reflected,
+            Type::Any => true,
+            _ => false,
+        }
+    }
+
     /// A type as it's written in source, like `u8[4]` or `&geo::Point`.
     pub fn type_name(&self, ty: &Type) -> String {
         match ty {
@@ -1366,6 +1439,7 @@ impl CheckedProgram {
                     _ => format!("{}{dimensions}", self.type_name(element)),
                 }
             }
+            Type::Any => "any".to_owned(),
             Type::Void => "void".to_owned(),
             Type::Never => "never".to_owned(),
             Type::Unknown => "unknown".to_owned(),
@@ -1403,8 +1477,71 @@ impl Checker {
             (from, Type::Pointer(_) | Type::Array { size: None, .. }) if from.is_void_pointer() => {
                 true
             }
+            // A pointer to anything reflected points at its `_typeinfo`
+            (Type::Pointer(from) | Type::Reference(from), Type::Pointer(to))
+            | (Type::Reference(from), Type::Reference(to))
+                if **to == Type::Any && self.reflected(from) =>
+            {
+                true
+            }
             (Type::Reference(from), Type::Pointer(to)) => from == to,
             _ => found == expected,
+        }
+    }
+
+    /// Whether values of `ty` start with `_typeinfo`: it's a `reflect` struct
+    /// or enum, or `any`.
+    pub(crate) fn reflected(&self, ty: &Type) -> bool {
+        self.program.reflected(ty)
+    }
+
+    /// `*std::reflection::TypeInfo`, the type of `_typeinfo` and `typeinfo(T)`,
+    /// finding the reflection types first if they haven't been.
+    fn type_info_pointer(&mut self, position: Location) -> Type {
+        match self.reflection(position) {
+            Some(types) => Type::Pointer(Box::new(Type::Struct(types.type_info))),
+            None => Type::Unknown,
+        }
+    }
+
+    /// The types in `std::reflection` that describe types, reporting an error
+    /// if the standard library doesn't have them.
+    fn reflection(&mut self, position: Location) -> Option<ReflectionTypes> {
+        if let Some(types) = self.program.reflection {
+            return Some(types);
+        }
+        let namespace = self
+            .namespaces
+            .get(&["std".to_owned(), "reflection".to_owned()][..])?
+            .clone();
+        let structure = |name: &str| match namespace.get(name) {
+            Some(Symbol::Struct(id)) => Some(*id),
+            _ => None,
+        };
+        let enumeration = |name: &str| match namespace.get(name) {
+            Some(Symbol::Enum(id)) => Some(*id),
+            _ => None,
+        };
+        let types = (|| {
+            Some(ReflectionTypes {
+                type_info: structure("TypeInfo")?,
+                field_info: structure("FieldInfo")?,
+                struct_info: structure("StructInfo")?,
+                enum_info: structure("EnumInfo")?,
+                entry_info: structure("EnumEntryInfo")?,
+                type_kind: enumeration("TypeKind")?,
+                builtin_type: enumeration("BuiltinType")?,
+            })
+        })();
+        match types {
+            Some(types) => {
+                self.program.reflection = Some(types);
+                Some(types)
+            }
+            None => {
+                self.error(CheckErrorKind::NoReflection, position);
+                None
+            }
         }
     }
 
@@ -1928,6 +2065,15 @@ impl Checker {
                 self.program.layouts.insert(id, ty);
                 Type::Int(IntType::USIZE)
             }
+            ExpressionKind::TypeInfoExpression { typeinfo } => {
+                let ty = match typeinfo {
+                    // `typeinfo(void)` describes nothing, as `*void` points at it
+                    TypeInfo::NamedType { name } if name == "void" => Type::Void,
+                    _ => self.resolve_type(typeinfo, position),
+                };
+                self.program.type_infos.insert(id, ty);
+                self.type_info_pointer(position)
+            }
             ExpressionKind::IdentifierExpression { name } => {
                 self.check_value_path(name, id, position)
             }
@@ -2017,9 +2163,24 @@ impl Checker {
                     .iter()
                     .map(|field| (field.name.as_str(), field.value.position))
                     .collect();
-                let names: Option<Vec<String>> = expected
-                    .as_ref()
-                    .map(|fields| fields.iter().map(|(name, _)| name.clone()).collect());
+                // `_typeinfo` is set by the literal itself
+                let header = matches!(ty, Type::Struct(struct_id) if self.program.structs[struct_id].reflected);
+                if header
+                    && let Some(field) = fields.iter().find(|field| field.name == TYPEINFO_FIELD)
+                {
+                    self.error(CheckErrorKind::AssignTypeInfo, field.value.position);
+                }
+                let names: Option<Vec<String>> = expected.as_ref().map(|fields| {
+                    fields
+                        .iter()
+                        .skip(usize::from(header))
+                        .map(|(name, _)| name.clone())
+                        .collect()
+                });
+                let given: Vec<_> = given
+                    .into_iter()
+                    .filter(|(field, _)| !header || *field != TYPEINFO_FIELD)
+                    .collect();
                 self.check_field_names(name, &given, names.as_deref(), true, position);
 
                 for field in fields {
@@ -2156,6 +2317,12 @@ impl Checker {
                         .iter()
                         .find(|(name, _)| name == member)
                         .map(|(_, ty)| ty.clone()),
+                    // Every reflected value starts with `_typeinfo`
+                    Type::Enum(_) | Type::Any
+                        if member == TYPEINFO_FIELD && self.reflected(&target_type) =>
+                    {
+                        Some(self.type_info_pointer(position))
+                    }
                     Type::Unknown => return Type::Unknown,
                     Type::Optional(_) => {
                         self.maybe_null_use("access fields of", &target_type, position);
@@ -2650,6 +2817,13 @@ impl Checker {
                     }
                 }
             }
+            ExpressionKind::MemberExpression { member, .. } if member == TYPEINFO_FIELD => {
+                let ty = self.check_expression(target);
+                if ty != Type::Unknown {
+                    self.error(CheckErrorKind::AssignTypeInfo, target.position);
+                }
+                (ty, None)
+            }
             ExpressionKind::IndexExpression { .. }
             | ExpressionKind::MemberExpression { .. }
             | ExpressionKind::UnaryExpression {
@@ -2835,8 +3009,7 @@ impl Checker {
             (UnaryOperator::Neg, Type::Int(int)) if int.signed => Some(Type::Int(int)),
             (UnaryOperator::Not, Type::Bool) => Some(Type::Bool),
             (UnaryOperator::Deref, Type::Pointer(inner) | Type::Reference(inner)) => {
-                if let Some(id) = self.opaque_value(&inner) {
-                    let name = self.program.structs[id].name.clone();
+                if let Some(name) = self.opaque_value(&inner) {
                     self.error(CheckErrorKind::OpaqueByValue(name), position);
                     return Type::Unknown;
                 }
@@ -2981,7 +3154,7 @@ impl Checker {
             | Type::Array { .. }
             | Type::Unknown => true,
             Type::Enum(enum_id) => !self.program.enums[*enum_id].has_data(),
-            Type::Struct(_) | Type::Iterator(_) | Type::Void | Type::Never => false,
+            Type::Struct(_) | Type::Iterator(_) | Type::Any | Type::Void | Type::Never => false,
         }
     }
 

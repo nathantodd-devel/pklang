@@ -171,6 +171,8 @@ string_enum!(Keyword {
     AlignOf = "alignof",
     CountOf = "countof",
     OffsetOf = "offsetof",
+    Reflect = "reflect",
+    TypeInfoOf = "typeinfo",
 });
 
 string_enum!(Punctuation {

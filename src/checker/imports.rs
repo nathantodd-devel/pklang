@@ -272,6 +272,7 @@ impl Checker {
             fields: Vec::new(),
             extern_c: definition.extern_c,
             opaque: definition.opaque,
+            reflected: definition.reflected,
         });
         let fields = definition
             .fields
@@ -303,6 +304,7 @@ impl Checker {
             backing_type: None,
             variants: Vec::new(),
             discriminants: definition.discriminants.clone(),
+            reflected: definition.reflected,
         });
         let backing_type = definition
             .backing_type

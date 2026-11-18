@@ -80,6 +80,7 @@ fn walk_expression<'a>(expression: &'a Expression, visit: &mut impl FnMut(Node<'
         | ExpressionKind::BreakExpression
         | ExpressionKind::ContinueExpression => {}
         ExpressionKind::TypeExpression { typeinfo }
+        | ExpressionKind::TypeInfoExpression { typeinfo }
         | ExpressionKind::OffsetOfExpression { typeinfo, .. } => walk_type(typeinfo, visit),
         ExpressionKind::LayoutExpression {
             typeinfo, value, ..

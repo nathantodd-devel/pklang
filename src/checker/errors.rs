@@ -139,6 +139,15 @@ pub enum CheckErrorKind {
     },
     /// An opaque `extern "C" struct` used other than through a pointer.
     OpaqueByValue(String),
+    /// `reflect extern "C" struct Name;`: there's no value to put
+    /// `_typeinfo` in.
+    ReflectOpaque(String),
+    /// A field named `_typeinfo` in a `reflect` struct, which has one already.
+    TypeInfoField,
+    /// Setting `_typeinfo`, which is set when a value is built.
+    AssignTypeInfo,
+    /// Reflection used without `std::reflection` in the standard library.
+    NoReflection,
     /// `extern "C" let` inside a function.
     MisplacedExternGlobal,
     /// `extern "C" let x = ...`: C defines it, so it can't have a value.
@@ -343,6 +352,19 @@ impl fmt::Display for CheckErrorKind {
             Self::ExternWithValue(name) => write!(
                 f,
                 "'{name}' is defined by C, so it can't be given a value here"
+            ),
+            Self::ReflectOpaque(name) => write!(
+                f,
+                "'{name}' is opaque, so it can't be 'reflect': it has no values to hold '_typeinfo'"
+            ),
+            Self::TypeInfoField => f.write_str(
+                "A 'reflect' struct starts with a '_typeinfo' field of its own, so no other field can be named that",
+            ),
+            Self::AssignTypeInfo => f.write_str(
+                "'_typeinfo' is set when a value is built, and can't be assigned or given",
+            ),
+            Self::NoReflection => f.write_str(
+                "Reflection needs 'std::reflection', which the standard library doesn't have",
             ),
             Self::OpaqueByValue(name) => write!(
                 f,

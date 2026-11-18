@@ -160,6 +160,10 @@ impl<'a> Lowerer<'a> {
             ExpressionKind::LayoutExpression { .. } | ExpressionKind::OffsetOfExpression { .. } => {
                 Some(Typed::int(IrType::I64, self.layout_value(e)))
             }
+            ExpressionKind::TypeInfoExpression { .. } => {
+                let ty = self.program.type_infos.get(&e.id)?.clone();
+                Some(Typed::ptr(self.type_info(&ty)))
+            }
             ExpressionKind::IdentifierExpression { .. } => {
                 match self.program.resolutions.get(&e.id) {
                     Some(&Resolution::Variant { enum_id, index }) => {
@@ -309,14 +313,19 @@ impl<'a> Lowerer<'a> {
             }
             ExpressionKind::MemberExpression { target, member } => {
                 let (base, base_type) = self.deref_place(target);
-                if let Type::Struct(id) = base_type {
-                    let index = self.program.structs[id]
-                        .fields
-                        .iter()
-                        .position(|(name, _)| name == member)
-                        .unwrap_or(0);
-                    let ty = IrType::Named(self.struct_types[id].clone());
-                    return self.field_ptr(ty, &base, index as u32);
+                match base_type {
+                    Type::Struct(id) => {
+                        let index = self.program.structs[id]
+                            .fields
+                            .iter()
+                            .position(|(name, _)| name == member)
+                            .unwrap_or(0);
+                        let ty = IrType::Named(self.struct_types[id].clone());
+                        return self.field_ptr(ty, &base, index as u32);
+                    }
+                    // `_typeinfo`, which every reflected value starts with
+                    Type::Enum(_) | Type::Any => return base,
+                    _ => {}
                 }
             }
             _ => {}
@@ -386,15 +395,23 @@ impl<'a> Lowerer<'a> {
         payload: Option<Typed>,
     ) -> Typed {
         let discriminant = self.discriminants[enum_id][index];
-        match self.enum_layouts[enum_id].clone() {
-            EnumLayout::Plain(tag) => Typed::int(tag, discriminant),
-            EnumLayout::Tagged { name, tag, .. } => {
-                let ty = IrType::Named(name);
+        let layout = self.enum_layouts[enum_id].clone();
+        match &layout {
+            EnumLayout::Plain(tag) => Typed::int(tag.clone(), discriminant),
+            EnumLayout::Tagged {
+                name, tag, header, ..
+            } => {
+                let ty = IrType::Named(name.clone());
                 let slot = self.alloca(ty.clone());
-                let tag_ptr = self.field_ptr(ty.clone(), &slot, 0);
-                self.store(Typed::int(tag, discriminant), &tag_ptr);
+                if *header {
+                    let info = self.type_info(&Type::Enum(enum_id));
+                    let header_ptr = self.field_ptr(ty.clone(), &slot, 0);
+                    self.store(Typed::ptr(info), &header_ptr);
+                }
+                let tag_ptr = self.field_ptr(ty.clone(), &slot, layout.tag_index());
+                self.store(Typed::int(tag.clone(), discriminant), &tag_ptr);
                 if let Some(payload) = payload {
-                    let payload_ptr = self.field_ptr(ty.clone(), &slot, 1);
+                    let payload_ptr = self.field_ptr(ty.clone(), &slot, layout.payload_index());
                     self.store(payload, &payload_ptr);
                 }
                 self.load(ty, &slot)
@@ -439,13 +456,19 @@ impl<'a> Lowerer<'a> {
             values.push((*name, self.expr_as(value, &ty)));
         }
 
+        let header = match variant {
+            None => self.struct_header(e),
+            Some(_) => None,
+        };
         let ordered = fields
             .iter()
-            .map(|(name, ty)| {
-                values.iter().find(|(given, _)| given == name).map_or_else(
+            .enumerate()
+            .map(|(index, (name, ty))| match &header {
+                Some(header) if index == 0 => Typed::ptr(header.clone()),
+                _ => values.iter().find(|(given, _)| given == name).map_or_else(
                     || Typed::new(self.ir_type(ty), Value::Poison),
                     |(_, value)| value.clone(),
-                )
+                ),
             })
             .collect();
         let value = self.aggregate(struct_type, ordered);
@@ -578,8 +601,13 @@ impl<'a> Lowerer<'a> {
             if comparison { None } else { hint },
         );
 
-        let left = self.expr_as(left, &operands);
-        let right = self.operand(operator, right, &operands);
+        let mut left = self.expr_as(left, &operands);
+        let mut right = self.operand(operator, right, &operands);
+        // Reflected enums are compared by variant, not `_typeinfo`
+        if let Type::Enum(enum_id) = &operands {
+            left = self.enum_tag(left, *enum_id);
+            right = self.enum_tag(right, *enum_id);
+        }
 
         if comparison {
             self.compare(operator, &operands, left, right)
@@ -791,7 +819,8 @@ impl<'a> Lowerer<'a> {
             (Type::Float(32), Type::Float(_)) => self.cast(CastOp::FPExt, value, to_ir),
             (Type::Float(_), Type::Float(_)) => self.cast(CastOp::FPTrunc, value, to_ir),
             (Type::Bool, Type::Int(_)) => self.cast(CastOp::ZExt, value, to_ir),
-            (Type::Enum(_), Type::Int(to)) => {
+            (Type::Enum(enum_id), Type::Int(to)) => {
+                let value = self.enum_tag(value, *enum_id);
                 let IrType::Int(bits) = value.ty else {
                     return value;
                 };
@@ -1018,8 +1047,9 @@ impl<'a> Lowerer<'a> {
                 self.cast(CastOp::FPExt, value, IrType::Double)
             }
             Type::Array { size: Some(_), .. } => Typed::ptr(self.place(arg)),
-            Type::Enum(_) => {
+            Type::Enum(enum_id) => {
                 let value = self.expr_as(arg, &ty);
+                let value = self.enum_tag(value, *enum_id);
                 match value.ty {
                     IrType::Int(bits) if bits < 32 => {
                         self.resize_int(value, IntType::new(true, bits as u8), 32)
@@ -1052,6 +1082,10 @@ impl<'a> Lowerer<'a> {
             ExpressionKind::LayoutExpression { .. } | ExpressionKind::OffsetOfExpression { .. } => {
                 Some(Value::Int(self.layout_value(e)))
             }
+            ExpressionKind::TypeInfoExpression { .. } => {
+                let ty = self.program.type_infos.get(&e.id)?.clone();
+                Some(self.type_info(&ty))
+            }
             ExpressionKind::UnaryExpression {
                 operator: UnaryOperator::Neg,
                 operand,
@@ -1080,14 +1114,22 @@ impl<'a> Lowerer<'a> {
                     return None;
                 };
                 let discriminant = self.discriminants[enum_id][index];
-                match &self.enum_layouts[enum_id] {
+                match self.enum_layouts[enum_id].clone() {
                     EnumLayout::Plain(_) => Some(Value::Int(discriminant)),
-                    EnumLayout::Tagged { name, tag, .. } => {
-                        let payload = self.named[name][1].clone();
-                        Some(Value::Aggregate(vec![
-                            Typed::int(tag.clone(), discriminant),
-                            Typed::new(payload, Value::ZeroInitializer),
-                        ]))
+                    EnumLayout::Tagged {
+                        name, tag, header, ..
+                    } => {
+                        let mut fields = Vec::new();
+                        if header {
+                            fields.push(Typed::ptr(self.type_info(&Type::Enum(enum_id))));
+                        }
+                        fields.push(Typed::int(tag, discriminant));
+                        // The payload, if variants carry data
+                        let fields_types = self.named[&name].clone();
+                        if let Some(payload) = fields_types.get(fields.len()) {
+                            fields.push(Typed::new(payload.clone(), Value::ZeroInitializer));
+                        }
+                        Some(Value::Aggregate(fields))
                     }
                 }
             }
@@ -1096,7 +1138,16 @@ impl<'a> Lowerer<'a> {
                     return None;
                 };
                 let mut values = Vec::new();
-                for (name, field_type) in self.program.structs[id].fields.clone() {
+                if let Some(header) = self.struct_header(e) {
+                    values.push(Typed::ptr(header));
+                }
+                let skip = values.len();
+                for (name, field_type) in self.program.structs[id]
+                    .fields
+                    .clone()
+                    .into_iter()
+                    .skip(skip)
+                {
                     let value = &fields.iter().find(|field| field.name == name)?.value;
                     let constant = self.constant(value, &field_type)?;
                     values.push(Typed::new(self.ir_type(&field_type), constant));

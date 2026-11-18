@@ -188,6 +188,11 @@ pub enum Instruction {
         value: Typed,
         index: u32,
     },
+    ExtractValue {
+        result: String,
+        aggregate: Typed,
+        index: u32,
+    },
     Call {
         result: Option<String>,
         return_type: IrType,
@@ -234,6 +239,9 @@ pub enum Linkage {
     Internal,
     Private,
     Appending,
+    /// Defined in every module that uses it, and merged into one by the
+    /// linker, like C++'s type information.
+    LinkOnceOdr,
 }
 
 #[derive(Debug, Clone, PartialEq)]

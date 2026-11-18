@@ -410,6 +410,7 @@ impl Parser {
                 self.peek_keyword(),
                 Some(
                     Keyword::Pub
+                        | Keyword::Reflect
                         | Keyword::Namespace
                         | Keyword::Fn
                         | Keyword::Struct
@@ -748,6 +749,7 @@ impl Parser {
                 match keyword {
                     Keyword::Import => self.parse_import()?,
                     Keyword::Pub => self.parse_public()?,
+                    Keyword::Reflect => self.parse_reflect()?,
                     Keyword::Namespace => self.parse_namespace()?,
                     Keyword::Fn => self.parse_function()?,
                     Keyword::Extern => self.parse_extern()?,
@@ -777,6 +779,12 @@ impl Parser {
                         let field = self.expect_identifier()?;
                         self.expect(Punctuation::RParen)?;
                         ExpressionKind::OffsetOfExpression { typeinfo, field }
+                    }
+                    Keyword::TypeInfoOf => {
+                        self.expect(Punctuation::LParen)?;
+                        let typeinfo = self.parse_type(false)?;
+                        self.expect(Punctuation::RParen)?;
+                        ExpressionKind::TypeInfoExpression { typeinfo }
                     }
                     Keyword::Yield => ExpressionKind::YieldExpression {
                         value: Box::new(self.parse_expression()?),
@@ -922,8 +930,13 @@ impl Parser {
                 self.position += 1;
                 self.parse_enum()?
             }
+            Some(Keyword::Reflect) => {
+                self.position += 1;
+                self.parse_reflect()?
+            }
             _ => {
-                return Err(self.unexpected("'fn', 'extern', 'let', 'const', 'struct' or 'enum'"));
+                return Err(self
+                    .unexpected("'fn', 'extern', 'let', 'const', 'struct', 'enum' or 'reflect'"));
             }
         };
         match &mut kind {
@@ -932,6 +945,43 @@ impl Parser {
             | ExpressionKind::LetExpression { public, .. }
             | ExpressionKind::StructDeclarationExpression { public, .. }
             | ExpressionKind::EnumDeclarationExpression { public, .. } => *public = true,
+            _ => {}
+        }
+        Ok(kind)
+    }
+
+    /// `reflect` followed by a `struct`, `enum` or `extern "C" struct` with
+    /// fields: its values start with a `_typeinfo` field.
+    fn parse_reflect(&mut self) -> ParseResult<ExpressionKind> {
+        let mut kind = match self.peek_keyword() {
+            Some(Keyword::Struct) => {
+                self.position += 1;
+                self.parse_struct()?
+            }
+            Some(Keyword::Enum) => {
+                self.position += 1;
+                self.parse_enum()?
+            }
+            Some(Keyword::Extern) => {
+                self.position += 1;
+                // Only a struct: `extern "C" struct`
+                let after_abi = self.position + 1;
+                if self.tokens.get(after_abi).is_some_and(|token| {
+                    token.kind
+                        != (TokenKind::Keyword {
+                            keyword: Keyword::Struct,
+                        })
+                }) {
+                    self.position = after_abi;
+                    return Err(self.unexpected("'struct' after 'reflect extern'"));
+                }
+                self.parse_extern()?
+            }
+            _ => return Err(self.unexpected("'struct', 'enum' or 'extern' after 'reflect'")),
+        };
+        match &mut kind {
+            ExpressionKind::StructDeclarationExpression { reflected, .. }
+            | ExpressionKind::EnumDeclarationExpression { reflected, .. } => *reflected = true,
             _ => {}
         }
         Ok(kind)
@@ -1077,6 +1127,7 @@ impl Parser {
             name,
             fields,
             opaque: false,
+            reflected: false,
         })
     }
 
@@ -1097,6 +1148,7 @@ impl Parser {
             name,
             fields,
             opaque,
+            reflected: false,
         })
     }
 
@@ -1123,6 +1175,7 @@ impl Parser {
         Ok(ExpressionKind::EnumDeclarationExpression {
             public: false,
             doc: None,
+            reflected: false,
             name,
             backing_type,
             variants,

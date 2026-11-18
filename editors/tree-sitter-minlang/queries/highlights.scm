@@ -66,12 +66,12 @@
 
 ["fn" "struct" "enum" "namespace"] @keyword.type
 ["let" "const"] @keyword
-["pub" "extern"] @keyword.modifier
+["pub" "extern" "reflect"] @keyword.modifier
 "import" @keyword.import
 ["if" "else" "switch" "case" "default"] @keyword.conditional
 ["while" "loop" "do" "for" "in" (break_expression) (continue_expression)] @keyword.repeat
 ["return" "yield"] @keyword.return
-["as" "iter" "sizeof" "alignof" "countof" "offsetof"] @keyword.operator
+["as" "iter" "sizeof" "alignof" "countof" "offsetof" "typeinfo"] @keyword.operator
 
 ; Operators and punctuation
 

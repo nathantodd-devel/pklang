@@ -4,6 +4,7 @@ mod control;
 mod expr;
 mod generator;
 mod pattern;
+mod reflect;
 
 use std::collections::{HashMap, HashSet};
 
@@ -25,12 +26,31 @@ enum EnumLayout {
     /// No variant carries data, so the enum is just its tag.
     Plain(IrType),
     /// `{ tag, payload }`, with each variant's fields stored in the payload as
-    /// a struct of their types (`None` for variants without fields).
+    /// a struct of their types (`None` for variants without fields). A
+    /// `reflect` enum is always one of these, starting with `_typeinfo`:
+    /// `{ ptr, tag }`, or `{ ptr, tag, payload }` if variants carry data.
     Tagged {
         name: String,
         tag: IrType,
         payloads: Vec<Option<IrType>>,
+        /// Whether it starts with `_typeinfo`.
+        header: bool,
     },
+}
+
+impl EnumLayout {
+    /// The index of the tag in a `Tagged` enum's struct.
+    fn tag_index(&self) -> u32 {
+        match self {
+            Self::Tagged { header: true, .. } => 1,
+            _ => 0,
+        }
+    }
+
+    /// The index of the payload in a `Tagged` enum's struct.
+    fn payload_index(&self) -> u32 {
+        self.tag_index() + 1
+    }
 }
 
 /// Where `break` and `continue` go inside a loop, `do` or `switch`.
@@ -109,6 +129,8 @@ pub(super) struct Lowerer<'a> {
     declared: HashSet<String>,
     /// Globals whose values are set at startup: (variable, value, type).
     deferred_globals: Vec<(usize, Option<&'a Expression>, Option<&'a TypeInfo>)>,
+    /// The `std::reflection::TypeInfo` globals defined so far.
+    type_infos: HashSet<String>,
     function: FunctionState,
 }
 
@@ -143,6 +165,7 @@ impl<'a> Lowerer<'a> {
             strings: HashMap::new(),
             declared: HashSet::new(),
             deferred_globals: Vec::new(),
+            type_infos: HashSet::new(),
             function: FunctionState::new(None, false),
         };
         lowerer.define_types();
@@ -191,7 +214,7 @@ impl<'a> Lowerer<'a> {
                 Some(Type::Int(int)) => IrType::Int(u32::from(int_bits(*int))),
                 _ => IrType::I32,
             };
-            if !definition.has_data() {
+            if !definition.has_data() && !definition.reflected {
                 self.enum_layouts.push(EnumLayout::Plain(tag));
                 continue;
             }
@@ -204,6 +227,7 @@ impl<'a> Lowerer<'a> {
                 name,
                 tag,
                 payloads: Vec::new(),
+                header: definition.reflected,
             });
         }
 
@@ -238,10 +262,18 @@ impl<'a> Lowerer<'a> {
                 name,
                 tag,
                 payloads: slot,
+                header,
             } = &mut self.enum_layouts[id]
             {
                 let variants: Vec<_> = payloads.iter().flatten().cloned().collect();
-                let fields = vec![tag.clone(), layout::payload_type(&variants, &self.named)];
+                let mut fields = Vec::new();
+                if *header {
+                    fields.push(IrType::Ptr);
+                }
+                fields.push(tag.clone());
+                if definition.has_data() {
+                    fields.push(layout::payload_type(&variants, &self.named));
+                }
                 self.named.insert(name.clone(), fields.clone());
                 self.module.types.push(TypeDefinition {
                     name: name.clone(),
@@ -277,7 +309,8 @@ impl<'a> Lowerer<'a> {
                 size: Some(size),
             } => IrType::Array(*size, Box::new(self.ir_type(element))),
             Type::Array { size: None, .. } => IrType::Ptr,
-            Type::Void | Type::Never | Type::Unknown => IrType::Void,
+            // Only ever behind a pointer
+            Type::Any | Type::Void | Type::Never | Type::Unknown => IrType::Void,
         }
     }
 
@@ -436,7 +469,8 @@ impl<'a> Lowerer<'a> {
         let constant = match (value, fill) {
             (Some(value), _) => self.constant(value, &ty),
             (None, Some(fill)) => self.constant_fill(fill, &ty),
-            (None, None) => Some(Value::ZeroInitializer),
+            // Zeroed, but reflected values still say what they are
+            (None, None) => Some(self.zero_value(&ty)),
         };
 
         let init = match constant {

@@ -107,6 +107,7 @@ fn linkage_text(linkage: Linkage) -> &'static str {
         Linkage::Internal => "internal ",
         Linkage::Private => "private ",
         Linkage::Appending => "appending ",
+        Linkage::LinkOnceOdr => "linkonce_odr ",
     }
 }
 
@@ -273,6 +274,15 @@ fn instruction_text(instruction: &Instruction) -> String {
             local(result),
             typed_text(aggregate),
             typed_text(value)
+        ),
+        Instruction::ExtractValue {
+            result,
+            aggregate,
+            index,
+        } => format!(
+            "{} = extractvalue {}, {index}",
+            local(result),
+            typed_text(aggregate)
         ),
         Instruction::Call {
             result,

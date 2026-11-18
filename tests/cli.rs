@@ -261,6 +261,57 @@ fn build_c_compiles_one_file_to_an_object() {
     assert_eq!(stdout(&output), "4 6\n");
 }
 
+const REFLECT_GEO: &str = "pub reflect struct Point { x: s32, y: s32 }
+pub fn make() -> Point { Point { x: 1, y: 2 } }
+pub fn info() -> *std::reflection::TypeInfo { typeinfo(Point) }
+";
+
+const REFLECT_MAIN: &str = "import std::io::printf;
+import geo::{Point, make, info};
+
+fn name(value: *any) -> u8[?] { value._typeinfo.name }
+
+fn main() -> s32 {
+    let p = make();
+    let q = Point { x: 5, y: 6 };
+    printf(\"%d %d %s\\n\", (p._typeinfo == q._typeinfo) as s32, (info() == typeinfo(Point)) as s32, name(&q));
+    0
+}
+";
+
+/// A type has one `TypeInfo` in a program, though every file that uses it
+/// defines one, even when they're compiled separately.
+#[test]
+fn type_info_is_shared_between_object_files() {
+    if !have_clang() {
+        return;
+    }
+    let directory = write_project(
+        "reflect",
+        &[("geo.pk", REFLECT_GEO), ("main.pk", REFLECT_MAIN)],
+    );
+    let output = minlang(&["run", directory.join("main.pk").to_str().unwrap()]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(stdout(&output), "1 1 Point\n");
+
+    for file in ["geo.pk", "main.pk"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_minlang"))
+            .args(["build", "-c", file])
+            .current_dir(&directory)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}", stderr(&output));
+    }
+    let link = Command::new("clang")
+        .args(["main.o", "geo.o", "-o", "linked"])
+        .current_dir(&directory)
+        .output()
+        .unwrap();
+    assert!(link.status.success(), "{}", stderr(&link));
+    let output = Command::new(directory.join("linked")).output().unwrap();
+    assert_eq!(stdout(&output), "1 1 Point\n");
+}
+
 #[test]
 fn errors_in_imported_files_show_their_source() {
     let directory = write_project(

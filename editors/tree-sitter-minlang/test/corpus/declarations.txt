@@ -295,3 +295,37 @@ pub extern "C" let stdout: *FILE;
       (identifier)
       (pointer_type
         (type_identifier)))))
+
+================================================================================
+Reflected declarations
+================================================================================
+
+pub reflect struct Point { x: s32 }
+reflect enum Color { Red }
+fn show(value: *any) { typeinfo(Point); }
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (struct_item
+    (type_identifier)
+    (field_declaration_list
+      (field_declaration
+        (field_identifier)
+        (primitive_type))))
+  (enum_item
+    (type_identifier)
+    (enum_variant_list
+      (enum_variant
+        (identifier))))
+  (function_item
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (pointer_type
+          (primitive_type))))
+    (block
+      (expression_statement
+        (typeinfo_expression
+          (type_identifier))))))

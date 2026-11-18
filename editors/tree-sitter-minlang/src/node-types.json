@@ -124,6 +124,10 @@
         "named": true
       },
       {
+        "type": "typeinfo_expression",
+        "named": true
+      },
+      {
         "type": "unary_expression",
         "named": true
       },
@@ -1836,6 +1840,22 @@
     }
   },
   {
+    "type": "typeinfo_expression",
+    "named": true,
+    "fields": {
+      "type": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "_type",
+            "named": true
+          }
+        ]
+      }
+    }
+  },
+  {
     "type": "unary_expression",
     "named": true,
     "fields": {
@@ -2153,6 +2173,10 @@
     "named": false
   },
   {
+    "type": "any",
+    "named": false
+  },
+  {
     "type": "as",
     "named": false
   },
@@ -2290,6 +2314,10 @@
     "named": false
   },
   {
+    "type": "reflect",
+    "named": false
+  },
+  {
     "type": "return",
     "named": false
   },
@@ -2328,6 +2356,10 @@
   {
     "type": "type_identifier",
     "named": true
+  },
+  {
+    "type": "typeinfo",
+    "named": false
   },
   {
     "type": "u16",

@@ -101,8 +101,35 @@ pub fn type_code(ty: &Type, module: &str, program: &CheckedProgram) -> String {
             nested_name(module, &definition.path, &definition.name)
         }
         Type::Iterator(item) => format!("4iterI{}E", type_code(item, module, program)),
+        // A vendor extended type
+        Type::Any => "u3any".to_owned(),
         Type::Void | Type::Never | Type::Unknown => "v".to_owned(),
     }
+}
+
+/// The global holding the `std::reflection::TypeInfo` of `ty`: `_ZTI` and its
+/// type, as C++ names its type information. Unlike in parameter types, `?*T`
+/// and `*T` differ here, and so do `T[?]` and `*T`. The same type is named
+/// the same in every module, so the linker can merge their copies.
+pub fn type_info(ty: &Type, module: &str, program: &CheckedProgram) -> String {
+    fn code(ty: &Type, module: &str, program: &CheckedProgram) -> String {
+        match ty {
+            Type::Pointer(inner) => format!("P{}", code(inner, module, program)),
+            Type::Reference(inner) => format!("R{}", code(inner, module, program)),
+            Type::Optional(inner) => format!("U8optional{}", code(inner, module, program)),
+            Type::Array {
+                element,
+                size: None,
+            } => format!("U7unsized{}", code(element, module, program)),
+            Type::Array {
+                element,
+                size: Some(size),
+            } => format!("A{size}_{}", code(element, module, program)),
+            Type::Iterator(item) => format!("4iterI{}E", code(item, module, program)),
+            other => type_code(other, module, program),
+        }
+    }
+    format!("_ZTI{}", code(ty, module, program))
 }
 
 pub fn function(
@@ -157,6 +184,7 @@ mod tests {
             fields: Vec::new(),
             extern_c: false,
             opaque: false,
+            reflected: false,
         });
         type_code(&ty, "geo", &program)
     }
