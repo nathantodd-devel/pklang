@@ -21,6 +21,11 @@ fn scratch(name: &str) -> PathBuf {
 }
 
 fn compile_ir(path: &Path) -> String {
+    TextBackend.emit(&compile_module(path)).unwrap()
+}
+
+/// Lowers `path`, a program without imports, to an IR module.
+fn compile_module(path: &Path) -> codegen::ir::Module {
     let file = path.to_str().unwrap();
     let source = std::fs::read_to_string(path).unwrap();
     let tokens = Tokenizer::new(source, Some(file))
@@ -34,8 +39,7 @@ fn compile_ir(path: &Path) -> String {
     let program = Checker::new(Some(file))
         .check(&ast)
         .unwrap_or_else(|errors| panic!("{file}: checker failed: {errors:?}"));
-    let module = codegen::lower(&ast, &program, Some(file)).unwrap();
-    TextBackend.emit(&module).unwrap()
+    codegen::lower(&ast, &program, Some(file)).unwrap()
 }
 
 /// Checks the IR with LLVM's verifier, if `opt` is installed.
@@ -60,11 +64,14 @@ fn verify(ir: &str, name: &str) {
 /// Compiles and runs `path`, returning its output and exit code.
 fn run(path: &Path, optimization: u8) -> (String, i32) {
     let name = path.file_stem().unwrap().to_str().unwrap();
-    let ir = compile_ir(path);
-    verify(&ir, name);
+    let module = compile_module(path);
+    verify(&TextBackend.emit(&module).unwrap(), name);
 
     let executable = scratch(&format!("{name}-O{optimization}"));
-    codegen::driver::build_executable(&ir, &executable, optimization)
+    let standard = codegen::standard_modules().unwrap();
+    let mut modules = vec![&module];
+    modules.extend(&standard);
+    codegen::driver::link_executable(&modules, &executable, optimization)
         .unwrap_or_else(|error| panic!("{name}: {error}"));
     let output = Command::new(&executable).output().unwrap();
     (
@@ -181,5 +188,85 @@ fn iterator_example_uses_expected_symbols() {
         "_P9iterators5rangeFii",
     ] {
         assert!(ir.contains(symbol), "missing {symbol}");
+    }
+}
+
+/// `std::reflection::demangle`, written in minlang, reads every symbol the
+/// compiler makes for the test programs and examples exactly as the
+/// compiler's own demangler does, and rejects the same broken ones.
+#[test]
+fn standard_demangle_matches_the_compiler() {
+    if !have("clang") {
+        eprintln!("skipping: clang not found");
+        return;
+    }
+    let mut symbols = std::collections::BTreeSet::new();
+    let mut paths = programs();
+    for example in ["basic", "hello", "structs", "iterators", "reflect"] {
+        paths.push(PathBuf::from(format!("examples/{example}.pk")));
+    }
+    for path in &paths {
+        let ir = compile_ir(path);
+        for (start, _) in ir.match_indices("@_P") {
+            let symbol: String = ir[start + 1..]
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '$' | '.'))
+                .collect();
+            symbols.insert(symbol);
+        }
+    }
+    assert!(symbols.len() > 50, "only found {symbols:?}");
+    // Broken and foreign ones too: every prefix of a few, and others
+    for symbol in ["_P3geo3addFL5PointES_", "_P3geo1fFPA4_hUOPhIA2_y"] {
+        for end in 0..symbol.len() {
+            symbols.insert(symbol[..end].to_owned());
+        }
+    }
+    for other in [
+        "main",
+        "_ZN3geo6originEv",
+        "_P3geo1fFS_",
+        "_P3geo1fFQ",
+        "_P0",
+        "_PT",
+    ] {
+        symbols.insert(other.to_owned());
+    }
+
+    let source = scratch("demangle_all.pk");
+    std::fs::write(
+        &source,
+        "import std::io::printf;
+import std::reflection::demangle;
+fn main(argc: s32, argv: u8[?][?]) -> s32 {
+    let buffer: u8[512]{0};
+    for (let i: s32 = 1; i < argc; i++) {
+        let length = demangle(argv[i], buffer, sizeof(buffer));
+        printf(\"%lld %s\\n\", length, buffer);
+    }
+    0
+}
+",
+    )
+    .unwrap();
+    let module = compile_module(&source);
+    let standard = codegen::standard_modules().unwrap();
+    let mut modules = vec![&module];
+    modules.extend(&standard);
+    let executable = scratch("demangle_all");
+    codegen::driver::link_executable(&modules, &executable, 0).unwrap();
+
+    let symbols: Vec<_> = symbols.into_iter().collect();
+    let output = Command::new(&executable).args(&symbols).output().unwrap();
+    assert!(output.status.success());
+    let output = String::from_utf8_lossy(&output.stdout);
+    let lines: Vec<_> = output.lines().collect();
+    assert_eq!(lines.len(), symbols.len());
+    for (symbol, line) in symbols.iter().zip(lines) {
+        let expected = match codegen::mangle::demangle(symbol) {
+            Some(demangled) => format!("{} {demangled}", demangled.len()),
+            None => "-1 ".to_owned(),
+        };
+        assert_eq!(line, expected, "{symbol}");
     }
 }

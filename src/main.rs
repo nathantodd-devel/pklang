@@ -8,7 +8,7 @@ use clap::{Parser as ArgParser, Subcommand, ValueEnum};
 
 use minlang::codegen::{self, Backend, TextBackend, mangle};
 use minlang::diagnostic::Renderer;
-use minlang::modules::{self, Imported, Prelude};
+use minlang::modules::{self, Imported};
 use minlang::{Ast, CheckedProgram, Checker, GenericError, Parser, TokenStream, Tokenizer};
 
 /// The compiler for minlang, a small C-like language.
@@ -250,17 +250,23 @@ impl Session {
         })
     }
 
-    fn lower(&self, file: &str, ast: &Ast, program: &CheckedProgram) -> Result<String, Failed> {
-        codegen::lower(ast, program, Some(file))
-            .and_then(|module| TextBackend.emit(&module))
-            .map_err(|error| self.fail(&error.to_string()))
+    fn lower(
+        &self,
+        file: &str,
+        ast: &Ast,
+        program: &CheckedProgram,
+    ) -> Result<codegen::ir::Module, Failed> {
+        codegen::lower(ast, program, Some(file)).map_err(|error| self.fail(&error.to_string()))
     }
 
     /// The LLVM IR of this file alone.
     fn llvm(&self) -> Result<String, Failed> {
         let checked = self.check()?;
         self.timed("Generating code", || {
-            self.lower(&self.file, &checked.ast, &checked.program)
+            let module = self.lower(&self.file, &checked.ast, &checked.program)?;
+            TextBackend
+                .emit(&module)
+                .map_err(|error| self.fail(&error.to_string()))
         })
     }
 
@@ -278,19 +284,15 @@ impl Session {
         }
 
         let modules = self.timed("Generating code", || {
-            let mut modules = vec![(
-                module.clone(),
-                self.lower(&self.file, &checked.ast, &checked.program)?,
-            )];
+            let mut modules = vec![self.lower(&self.file, &checked.ast, &checked.program)?];
             if !object {
-                let prelude = modules::prelude();
-                let standard = prelude
-                    .files
-                    .iter()
-                    .filter(|file| Prelude::defines_code(file));
-                for file in standard.chain(&checked.imported.files) {
-                    let ir = self.lower(&file.name(), &file.ast, &file.program)?;
-                    modules.push((file.module.clone(), ir));
+                let fail = |error: codegen::CodegenError| self.fail(&error.to_string());
+                modules.extend(codegen::standard_modules().map_err(fail)?);
+                for file in &checked.imported.files {
+                    let module =
+                        codegen::lower_module(&file.ast, &file.program, file.module.clone())
+                            .map_err(fail)?;
+                    modules.push(module);
                 }
             }
             Ok(modules)
@@ -298,12 +300,9 @@ impl Session {
 
         self.timed("Building", || {
             if object {
-                codegen::driver::build_object(&modules[0].1, output, optimization)
+                codegen::driver::build_object(&modules[0], output, optimization)
             } else {
-                let modules: Vec<_> = modules
-                    .iter()
-                    .map(|(name, ir)| (name.as_str(), ir.as_str()))
-                    .collect();
+                let modules: Vec<_> = modules.iter().collect();
                 codegen::driver::link_executable(&modules, output, optimization)
             }
         })

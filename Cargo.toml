@@ -10,9 +10,11 @@ lsp-types = "0.97.0"
 num-bigint = "0.4"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+inkwell = { version = "0.11", features = ["llvm21-1"], optional = true }
 
 [features]
-# Builds the (not yet implemented) inkwell backend. When implementing it, add:
-# inkwell = { version = "...", features = ["llvm21-1"], optional = true }
-# and make this feature `["dep:inkwell"]`.
-inkwell = []
+default = ["inkwell"]
+# Builds modules through LLVM's API (needs LLVM 21's development files,
+# found with llvm-config), instead of writing `.ll` text for clang. Without
+# it, `build` and `run` use clang.
+inkwell = ["dep:inkwell"]

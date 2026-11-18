@@ -57,9 +57,15 @@ invalid literals, used to exercise the tokenizer's error reporting).
 
 ## Getting started
 
-Requires a Rust toolchain (edition 2024), and `clang` on the `PATH` to build
-executables. Install the `minlang` command with `cargo install --path .`, or
-use `cargo run --` in its place below.
+Requires a Rust toolchain (edition 2024) and LLVM 21's development files
+(`llvm-devel` on Fedora, `llvm-21-dev` from [apt.llvm.org](https://apt.llvm.org)
+on Debian and Ubuntu), found through `llvm-config`; set
+`LLVM_SYS_211_PREFIX` if it's somewhere else. Executables are linked with the
+system's C compiler: `cc`, or `$CC`. Install the `minlang` command with
+`cargo install --path .`, or use `cargo run --` in its place below.
+
+Without LLVM's development files, `cargo build --no-default-features` builds
+a `minlang` that writes `.ll` text and has `clang` compile it instead.
 
 ```bash
 minlang run examples/hello.pk              # compile and run
@@ -103,7 +109,8 @@ cargo clippy --all-targets --all-features
 
 `cargo test` also builds and runs the programs in `tests/programs` and the
 examples, comparing their output with the `.out` file next to each. Those
-tests are skipped if clang isn't installed.
+tests are skipped if clang isn't installed. They build through LLVM's API,
+or through clang with `--no-default-features`; run both to test both.
 
 ## Editor support
 
@@ -447,7 +454,7 @@ to its own LLVM module: `pub` functions and globals get external linkage,
 and the importing module declares them. `minlang build main.pk` compiles
 every imported file and links them all; `minlang build -c` compiles just the
 one file to an object file, so a program can be built piece by piece and
-linked with clang:
+linked with any C compiler:
 
 ```bash
 minlang build -c shapes/geometry.pk     # writes geometry.o
@@ -580,8 +587,10 @@ Global variables start out zeroed, so they're always considered assigned.
 ## Standard library
 
 The standard library is written in minlang: the `.pk` files in
-[`std/`](std). Each holds a namespace of `pub extern "C"` declarations of C
-library functions, documented with `///` comments that editors show on hover:
+[`std/`](std). Most of it is namespaces of `pub extern "C"` declarations of C
+library functions, and some of it, like `std::reflection::demangle`, is
+written in minlang. It's documented with `///` comments that editors show on
+hover:
 
 ```rust
 namespace std::mem {
@@ -602,7 +611,7 @@ namespace std::mem {
 | `std::math` | `math.h`, each with an `f32` version ending in `f`, and `abs`, `rand` |
 | `std::process` | `exit`, `abort`, `system`, `getenv`, `getpid`, `fork`… |
 | `std::time` | `time`, `clock`, `sleep`, `usleep` |
-| `std::reflection` | `TypeInfo` and the rest of the [type descriptions](#reflection) |
+| `std::reflection` | `TypeInfo` and the rest of the [type descriptions](#reflection), and `demangle`, which reads [symbol names](#code-generation) |
 
 **Every file sees all of it**, as a prelude: `std::mem::malloc(16)` needs no
 import, and `import std::mem::{malloc, free};` gives the bare names. A
@@ -634,14 +643,27 @@ install `bin/minlang` and `lib/minlang/std/*.pk` under one prefix), else a
 `std` directory beside `minlang`, else this repository's `std/` for
 development builds. The library's files are compiled into a program only if
 they define functions or globals; `extern` declarations need nothing linked.
+Those that do (only `std/demangle.pk` so far) are linked into every
+executable `build` and `run` make. An object file from `build -c` doesn't
+include them, and there's no way yet to build them on their own, so a program
+that calls them can't be linked by hand from `build -c` objects.
 
 ## Code generation
 
 The compiler lowers the checked program to a backend-neutral, LLVM-shaped IR
-(`src/codegen/ir.rs`). The text backend writes it as `.ll`, which clang
-compiles. Lowering is written once, so an inkwell backend (building modules
-through LLVM's API) can be added without touching it. The `inkwell` Cargo
-feature compiles a stub of that backend; see `src/codegen/inkwell.rs`.
+(`src/codegen/ir.rs`), which a backend turns into machine code:
+
+- The **inkwell** backend (`src/codegen/inkwell.rs`, the default) builds each
+  module through LLVM's API with [inkwell](https://github.com/TheDan64/inkwell),
+  checks it with LLVM's verifier, optimizes it with LLVM's `default<O0>` to
+  `default<O3>` pass pipeline (which also splits generators' coroutines), and
+  writes an object file for the host, position independent as clang's are.
+  The C compiler then only links. inkwell has no type for LLVM's `token`,
+  which coroutine intrinsics pass between them, so calls are built through
+  `llvm-sys` with the same builder.
+- The **text** backend (`src/codegen/text.rs`) writes `.ll`. It's what
+  `minlang emit llvm` prints, and with `--no-default-features`, clang
+  compiles it instead.
 
 **How values are represented:**
 
@@ -700,6 +722,21 @@ the symbol's own module is `L<segments>E`, without the module, one from
 elsewhere is `N<module><segments>E`, and `S_`, `S0_`, `S1_`… repeat ones
 already written in the symbol.
 
+Programs can demangle at run time with `std::reflection::demangle`, written
+in minlang in [`std/demangle.pk`](std/demangle.pk). It works like `snprintf`:
+it writes as much as fits, always ends with a zero, and returns the whole
+length, so passing `NULL, 0` measures it. It returns -1 for something that
+isn't a minlang symbol:
+
+```rust
+import std::reflection::demangle;
+
+let name: u8[128]{0};
+if (demangle("_P3geo3addFL5PointES_", name, sizeof(name)) >= 0) {
+    printf("%s\n", name); // geo::add(geo::Point, geo::Point)
+}
+```
+
 `c++filt`, gdb and perf don't know this scheme, so `minlang demangle` reads
 it: `minlang demangle _P3geo6originF` prints `geo::origin()`, and with no
 arguments it demangles every symbol in its input, so
@@ -732,9 +769,9 @@ src/
   codegen/     Code generation: ir.rs (backend-neutral IR), lower/ (lowering:
                expressions, control flow, switch patterns, generators,
                reflect.rs for type information),
-               text.rs (.ll backend), inkwell.rs (feature-gated stub),
+               text.rs (.ll backend), inkwell.rs (LLVM API backend),
                mangle.rs (symbol names), layout.rs (sizes and alignment),
-               driver.rs (runs clang)
+               driver.rs (builds objects, runs the linker)
   lsp/         Language server: mod.rs (protocol), analysis.rs (diagnostics,
                semantic tokens, hover, definitions, completion), format.rs
                (checking @CFormat format strings)

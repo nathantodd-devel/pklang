@@ -1,0 +1,31 @@
+import std::io::printf;
+import std::reflection::demangle;
+
+fn show(symbol: u8[?]) {
+    let buffer: u8[128]{0};
+    let length = demangle(symbol, buffer, sizeof(buffer));
+    printf("%lld %s\n", length, buffer);
+}
+
+fn main() -> s32 {
+    show("_P3geo6originF");
+    show("_P3geo3addFL5PointES_");
+    show("_P3geo1fFPA4_hUOPhIA2_y");
+    show("_PTOPN6shapes5ShapeE");
+    show("_P9iterators5rangeFii.resume");
+    show("_PI3geo");
+
+    // Not minlang symbols, or broken ones
+    show("main");
+    show("_ZN3geo6originEv");
+    show("_P3ge");
+    show("_P3geo1fFQ");
+    show("_P3geo1fFS_");
+
+    // As snprintf: measured with NULL, and cut short to fit
+    let needed = demangle("_P3geo3addFL5PointES_", NULL, 0);
+    let small: u8[8]{'x'};
+    let written = demangle("_P3geo3addFL5PointES_", small, sizeof(small));
+    printf("%lld %lld '%s'\n", needed, written, small);
+    0
+}

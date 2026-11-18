@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use minlang::codegen::{self, Backend, TextBackend};
+use minlang::codegen;
 use minlang::{Checker, Parser, Tokenizer};
 use num_bigint::BigUint;
 
@@ -32,12 +32,14 @@ fn build(optimization: u8) -> PathBuf {
         .check(&ast)
         .unwrap_or_else(|errors| panic!("checker failed: {errors:?}"));
     let module = codegen::lower(&ast, &program, Some(PROGRAM)).unwrap();
-    let ir = TextBackend.emit(&module).unwrap();
 
     let directory = std::env::temp_dir().join(format!("minlang-fib-{}", std::process::id()));
     std::fs::create_dir_all(&directory).unwrap();
     let executable = directory.join(format!("fib-O{optimization}"));
-    codegen::driver::build_executable(&ir, &executable, optimization)
+    let standard = codegen::standard_modules().unwrap();
+    let mut modules = vec![&module];
+    modules.extend(&standard);
+    codegen::driver::link_executable(&modules, &executable, optimization)
         .unwrap_or_else(|error| panic!("{error}"));
     executable
 }

@@ -1,0 +1,382 @@
+//! Turning minlang's symbol names (`_P…`, see the README's "Symbol names") back into how they read in source, at run time: `_P3geo3addFL5PointES_` becomes `geo::add(geo::Point, geo::Point)`. `minlang demangle` does the same on the command line.
+
+namespace std::reflection {
+    /// Writes how `symbol` reads in source, like "geo::origin()", into
+    /// `buffer`, as `snprintf` does: at most `size` bytes including the
+    /// terminating zero, cut short if it doesn't fit. A suffix LLVM adds,
+    /// like a generator's ".resume", is kept in brackets: "f(s32) [.resume]".
+    /// @arg {symbol} a minlang symbol, like one from `nm` or a backtrace
+    /// @arg {buffer} where to write; may be NULL if `size` is 0
+    /// @arg {size} how many bytes `buffer` holds
+    /// @returns the length of the whole demangled name, without the zero,
+    /// even if it didn't fit (so `demangle(symbol, NULL, 0)` measures it),
+    /// or -1 if `symbol` isn't a minlang symbol
+    pub fn demangle(symbol: u8[?], buffer: ?u8[?], size: usize) -> s64 {
+        let output = Output { buffer: buffer, size: size, length: 0 };
+        let named_at: usize[32]{0};
+        let named_local: bool[32]{false};
+        let reader = Reader {
+            text: symbol,
+            at: 0,
+            end: 0,
+            module_at: 0,
+            module_length: 0,
+            named_at: named_at,
+            named_local: named_local,
+            named_count: 0,
+        };
+        let ok = demangle_into(&reader, &output);
+        if (ok) {
+            terminate(&output);
+            return output.length as s64;
+        }
+        // Nothing for a symbol that isn't one
+        output.length = 0;
+        terminate(&output);
+        -1
+    }
+
+    /// The demangled text so far: how long it is in all, and as much of it
+    /// as fits in `buffer`.
+    struct Output {
+        buffer: ?u8[?],
+        size: usize,
+        length: usize,
+    }
+
+    /// Where reading a symbol is up to.
+    struct Reader {
+        text: u8[?],
+        at: usize,
+        /// Where the symbol ends: its `.` suffix or terminating zero.
+        end: usize,
+        /// The module's segment, for `L` types.
+        module_at: usize,
+        module_length: usize,
+        /// Where each struct or enum written so far starts (after its `L` or
+        /// `N`), and whether it's `L`, for `S` to repeat it.
+        named_at: usize[32],
+        named_local: bool[32],
+        named_count: usize,
+    }
+
+    fn put(output: *Output, c: u8) {
+        let buffer = output.buffer;
+        if (buffer != NULL && output.length + 1 < output.size) {
+            buffer[output.length] = c;
+        }
+        output.length += 1;
+    }
+
+    fn put_text(output: *Output, text: u8[?]) {
+        let i: usize = 0;
+        while (text[i] != 0) {
+            put(output, text[i]);
+            i++;
+        }
+    }
+
+    /// `count` bytes of the symbol, from `at`.
+    fn put_span(output: *Output, reader: *Reader, at: usize, count: usize) {
+        for (let i: usize = 0; i < count; i++) {
+            put(output, reader.text[at + i]);
+        }
+    }
+
+    fn terminate(output: *Output) {
+        let buffer = output.buffer;
+        if (buffer == NULL || output.size == 0) {
+            return;
+        }
+        if (output.length < output.size) {
+            buffer[output.length] = 0;
+        } else {
+            buffer[output.size - 1] = 0;
+        }
+    }
+
+    fn peek(reader: *Reader) -> u8 {
+        if (reader.at < reader.end) {
+            return reader.text[reader.at];
+        }
+        0
+    }
+
+    fn eat(reader: *Reader, c: u8) -> bool {
+        if (peek(reader) == c) {
+            reader.at += 1;
+            return true;
+        }
+        false
+    }
+
+    fn is_digit(c: u8) -> bool {
+        c >= '0' && c <= '9'
+    }
+
+    /// Reads a decimal number, or fails if there's none.
+    fn number(reader: *Reader, value: *usize) -> bool {
+        if (!is_digit(peek(reader))) {
+            return false;
+        }
+        *value = 0;
+        while (is_digit(peek(reader))) {
+            *value = *value * 10 + (peek(reader) - '0') as usize;
+            reader.at += 1;
+        }
+        true
+    }
+
+    /// Reads a segment, its length then its text, giving where its text is.
+    fn segment(reader: *Reader, at: *usize, length: *usize) -> bool {
+        if (!number(reader, length)) {
+            return false;
+        }
+        if (*length > reader.end - reader.at) {
+            return false;
+        }
+        *at = reader.at;
+        reader.at += *length;
+        true
+    }
+
+    /// Writes segments joined by `::` until something that isn't one,
+    /// failing if there are none. `first` gets where the first one is.
+    fn segments(reader: *Reader, output: *Output, first: *usize, first_length: *usize) -> bool {
+        let count: usize = 0;
+        while (is_digit(peek(reader))) {
+            let at: usize = 0;
+            let length: usize = 0;
+            if (!segment(reader, &at, &length)) {
+                return false;
+            }
+            if (count == 0) {
+                *first = at;
+                *first_length = length;
+            } else {
+                put_text(output, "::");
+            }
+            put_span(output, reader, at, length);
+            count += 1;
+        }
+        count > 0
+    }
+
+    /// A struct or enum after its `L` or `N`: `<segments>E`. It's
+    /// remembered for `S` unless it's being repeated.
+    fn named(reader: *Reader, output: *Output, local: bool, remember: bool) -> bool {
+        if (remember) {
+            if (reader.named_count == countof(reader.named_at)) {
+                return false;
+            }
+            reader.named_at[reader.named_count] = reader.at;
+            reader.named_local[reader.named_count] = local;
+            reader.named_count += 1;
+        }
+        if (local) {
+            put_span(output, reader, reader.module_at, reader.module_length);
+            put_text(output, "::");
+        }
+        let first: usize = 0;
+        let first_length: usize = 0;
+        segments(reader, output, &first, &first_length) && eat(reader, 'E')
+    }
+
+    /// `S_` for the first struct or enum written, `S0_` for the second…
+    fn repeat(reader: *Reader, output: *Output) -> bool {
+        let index: usize = 0;
+        if (!eat(reader, '_')) {
+            if (!number(reader, &index) || !eat(reader, '_')) {
+                return false;
+            }
+            index += 1;
+        }
+        if (index >= reader.named_count) {
+            return false;
+        }
+        let resume = reader.at;
+        reader.at = reader.named_at[index];
+        let ok = named(reader, output, reader.named_local[index], false);
+        reader.at = resume;
+        ok
+    }
+
+    /// Whether the type at the reader is an array (`A` or `U`), which needs
+    /// parentheses after `*` or `&`.
+    fn at_array(reader: *Reader) -> bool {
+        let c = peek(reader);
+        c == 'A' || c == 'U'
+    }
+
+    /// The operand of `*` or `&`, in parentheses if it's an array.
+    fn operand(reader: *Reader, output: *Output) -> bool {
+        if (at_array(reader)) {
+            put(output, '(');
+            let ok = ty(reader, output);
+            put(output, ')');
+            return ok;
+        }
+        ty(reader, output)
+    }
+
+    /// `T[N]` and `T[?]`, written element first: `A4_A8_h` is `u8[4][8]`.
+    fn array(reader: *Reader, output: *Output) -> bool {
+        // Where each dimension's digits are, or a length of 0 for `?`
+        let dimension_at: usize[16]{0};
+        let dimension_length: usize[16]{0};
+        let count: usize = 0;
+        while (at_array(reader)) {
+            if (count == countof(dimension_at)) {
+                return false;
+            }
+            if (eat(reader, 'U')) {
+                dimension_length[count] = 0;
+            } else {
+                reader.at += 1;
+                let at = reader.at;
+                let size: usize = 0;
+                if (!number(reader, &size) || !eat(reader, '_')) {
+                    return false;
+                }
+                dimension_at[count] = at;
+                dimension_length[count] = reader.at - 1 - at;
+            }
+            count += 1;
+        }
+        // `(?*u8)[4]` is an array of optional pointers
+        let c = peek(reader);
+        let parenthesized = c == 'O' || c == 'I';
+        if (parenthesized) {
+            put(output, '(');
+        }
+        if (!ty(reader, output)) {
+            return false;
+        }
+        if (parenthesized) {
+            put(output, ')');
+        }
+        for (let i: usize = 0; i < count; i++) {
+            put(output, '[');
+            if (dimension_length[i] == 0) {
+                put(output, '?');
+            } else {
+                put_span(output, reader, dimension_at[i], dimension_length[i]);
+            }
+            put(output, ']');
+        }
+        true
+    }
+
+    fn ty(reader: *Reader, output: *Output) -> bool {
+        let c = peek(reader);
+        if (c == 'A' || c == 'U') {
+            return array(reader, output);
+        }
+        reader.at += 1;
+        switch (c) {
+            case 'h' { put_text(output, "u8"); break; }
+            case 't' { put_text(output, "u16"); break; }
+            case 'j' { put_text(output, "u32"); break; }
+            case 'y' { put_text(output, "u64"); break; }
+            case 'm' { put_text(output, "usize"); break; }
+            case 'a' { put_text(output, "s8"); break; }
+            case 's' { put_text(output, "s16"); break; }
+            case 'i' { put_text(output, "s32"); break; }
+            case 'x' { put_text(output, "s64"); break; }
+            case 'f' { put_text(output, "f32"); break; }
+            case 'd' { put_text(output, "f64"); break; }
+            case 'b' { put_text(output, "bool"); break; }
+            case 'v' { put_text(output, "void"); break; }
+            case 'z' { put_text(output, "any"); break; }
+            case 'P' {
+                put(output, '*');
+                return operand(reader, output);
+            }
+            case 'R' {
+                put(output, '&');
+                return operand(reader, output);
+            }
+            // `?` and `iter` take the whole type to their right
+            case 'O' {
+                put(output, '?');
+                return ty(reader, output);
+            }
+            case 'I' {
+                put_text(output, "iter ");
+                return ty(reader, output);
+            }
+            case 'L' { return named(reader, output, true, true); }
+            case 'N' { return named(reader, output, false, true); }
+            case 'S' { return repeat(reader, output); }
+            default { return false; }
+        }
+        true
+    }
+
+    fn demangle_into(reader: *Reader, output: *Output) -> bool {
+        let text = reader.text;
+        if (text[0] != '_' || text[1] != 'P') {
+            return false;
+        }
+        reader.at = 2;
+        // The symbol ends at a suffix LLVM adds, like `.resume`
+        let end: usize = 2;
+        while (text[end] != 0 && text[end] != '.') {
+            end++;
+        }
+        reader.end = end;
+
+        if (eat(reader, 'T')) {
+            put_text(output, "typeinfo(");
+            if (!ty(reader, output)) {
+                return false;
+            }
+            put(output, ')');
+        } else if (eat(reader, 'I')) {
+            let at: usize = 0;
+            let length: usize = 0;
+            if (!segment(reader, &at, &length)) {
+                return false;
+            }
+            put_span(output, reader, at, length);
+            put_text(output, "::$init()");
+        } else {
+            let module_at: usize = 0;
+            let module_length: usize = 0;
+            if (!segments(reader, output, &module_at, &module_length)) {
+                return false;
+            }
+            reader.module_at = module_at;
+            reader.module_length = module_length;
+            if (eat(reader, 'F')) {
+                put(output, '(');
+                let first = true;
+                while (reader.at < reader.end) {
+                    if (!first) {
+                        put_text(output, ", ");
+                    }
+                    if (!ty(reader, output)) {
+                        return false;
+                    }
+                    first = false;
+                }
+                put(output, ')');
+            }
+        }
+        if (reader.at != reader.end) {
+            return false;
+        }
+
+        // The suffix, if any: ` [.resume]`
+        if (text[end] == '.') {
+            put_text(output, " [");
+            let i = end;
+            while (text[i] != 0) {
+                put(output, text[i]);
+                i++;
+            }
+            put(output, ']');
+        }
+        true
+    }
+}

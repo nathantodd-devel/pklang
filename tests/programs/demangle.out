@@ -1,0 +1,12 @@
+13 geo::origin()
+32 geo::add(geo::Point, geo::Point)
+40 geo::f(*(u8[4]), (?*u8)[?], iter u64[2])
+25 typeinfo(?*shapes::Shape)
+36 iterators::range(s32, s32) [.resume]
+12 geo::$init()
+-1 
+-1 
+-1 
+-1 
+-1 
+32 32 'geo::ad'

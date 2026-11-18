@@ -17,8 +17,20 @@ pub mod inkwell;
 
 use std::fmt;
 
-pub use lower::lower;
+pub use lower::{lower, lower_module};
 pub use text::TextBackend;
+
+/// The standard library's modules that define code, which every executable
+/// links: functions written in minlang, like `std::reflection::demangle`.
+pub fn standard_modules() -> Result<Vec<ir::Module>, CodegenError> {
+    let prelude = crate::modules::prelude();
+    prelude
+        .files
+        .iter()
+        .filter(|file| crate::modules::Prelude::defines_code(file))
+        .map(|file| lower_module(&file.ast, &file.program, file.module.clone()))
+        .collect()
+}
 
 /// Turns an IR module into some output, like `.ll` text or an object file.
 pub trait Backend {

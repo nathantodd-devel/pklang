@@ -140,7 +140,17 @@ pub fn lower(
     program: &CheckedProgram,
     file: Option<&str>,
 ) -> Result<Module, CodegenError> {
-    let module_name = mangle::module_name(file);
+    lower_module(ast, program, mangle::module_name(file))
+}
+
+/// Lowers a checked program to an IR module named `module`, the first
+/// segment of its symbols. A file's module name isn't always its file name:
+/// the standard library's are `std_` and theirs, like `std_io`.
+pub fn lower_module(
+    ast: &Ast,
+    program: &CheckedProgram,
+    module_name: String,
+) -> Result<Module, CodegenError> {
     let mut lowerer = Lowerer::new(program, module_name, ast);
     lowerer.lower_module(ast);
     Ok(lowerer.module)
