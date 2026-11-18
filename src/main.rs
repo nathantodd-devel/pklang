@@ -71,6 +71,14 @@ enum Command {
     /// Run the language server, for editors, on standard input and output
     Lsp,
 
+    /// Turn symbol names back into how they read in source, like
+    /// `_P3geo3addFL5PointES_` into `geo::add(geo::Point, geo::Point)`
+    Demangle {
+        /// Symbols to demangle [default: demangle every symbol in standard
+        /// input, as `c++filt` does, so `nm prog | minlang demangle` works]
+        symbols: Vec<String>,
+    },
+
     /// Print what one stage of the compiler produces
     Emit {
         #[arg(value_enum)]
@@ -343,10 +351,41 @@ fn run(session: &Session, path: &Path, optimization: u8, args: &[String]) -> Res
     Ok(status.code().unwrap_or(1) as u8)
 }
 
+/// Prints each of `symbols` demangled, or if there are none, standard input
+/// with its symbols demangled.
+fn demangle(symbols: &[String]) -> Result<ExitCode, Failed> {
+    use std::io::{BufRead, Write};
+
+    let mut out = std::io::stdout().lock();
+    let written = if symbols.is_empty() {
+        std::io::stdin().lock().lines().try_for_each(|line| {
+            let line = line?;
+            writeln!(out, "{}", mangle::demangle_text(&line))
+        })
+    } else {
+        symbols.iter().try_for_each(|symbol| {
+            writeln!(
+                out,
+                "{}",
+                mangle::demangle(symbol).unwrap_or_else(|| symbol.clone())
+            )
+        })
+    };
+    match written {
+        Ok(()) => Ok(ExitCode::SUCCESS),
+        Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => Ok(ExitCode::SUCCESS),
+        Err(error) => {
+            eprintln!("error: {error}");
+            Err(Failed)
+        }
+    }
+}
+
 fn main() -> ExitCode {
     let cli = Cli::parse();
 
     let result = match &cli.command {
+        Command::Demangle { symbols } => demangle(symbols),
         Command::Lsp => match minlang::lsp::run() {
             Ok(()) => Ok(ExitCode::SUCCESS),
             Err(error) => {

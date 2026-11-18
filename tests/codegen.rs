@@ -131,68 +131,54 @@ fn symbols_are_mangled() {
     let ir = compile_ir(Path::new("tests/programs/functions.pk"));
     for symbol in [
         "@main(",
-        "@_ZN9functions9factorialEy(",
-        "@_ZN9functions5outerEi(",
-        "@_ZN9functions5outer6helperEi(",
-        "@_ZN9functions5outer5twiceEi(",
-        "@_ZN9functions5outer2$25twiceEi(",
+        "@_P9functions9factorialFy(",
+        "@_P9functions5outerFi(",
+        "@_P9functions5outer6helperFi(",
+        "@_P9functions5outer5twiceFi(",
+        "@_P9functions5outer2$25twiceFi(",
     ] {
         assert!(ir.contains(symbol), "missing {symbol} in:\n{ir}");
     }
     // Everything but `main` is internal
     assert!(ir.contains("define i32 @main("));
-    assert!(ir.contains("define internal i64 @_ZN9functions9factorialEy("));
+    assert!(ir.contains("define internal i64 @_P9functions9factorialFy("));
 }
 
 #[test]
 fn mangled_names_demangle() {
-    if !have("c++filt") {
-        eprintln!("skipping: c++filt not found");
-        return;
-    }
     let names = [
         (
-            "_ZN9functions5outer2$25twiceEi",
-            "functions::outer::$2::twice(int)",
+            "_P9functions5outer2$25twiceFi",
+            "functions::outer::$2::twice(s32)",
         ),
         (
-            "_ZN9iterators9bytes_getERN9iterators5BytesEm",
-            "iterators::bytes_get(iterators::Bytes&, unsigned long)",
+            "_P9iterators9bytes_getFRL5BytesEm",
+            "iterators::bytes_get(&iterators::Bytes, usize)",
         ),
         (
-            "_ZN9iterators7first_nE4iterIyEi",
-            "iterators::first_n(iter<unsigned long long>, int)",
+            "_P9iterators7first_nFIyi",
+            "iterators::first_n(iter u64, s32)",
         ),
         (
-            "_ZN9iterators5rangeEii.resume",
-            "iterators::range(int, int) [clone .resume]",
+            "_P9iterators5rangeFii.resume",
+            "iterators::range(s32, s32) [.resume]",
         ),
     ];
-    let input: Vec<_> = names.iter().map(|(mangled, _)| *mangled).collect();
-    let output = Command::new("sh")
-        .arg("-c")
-        .arg(format!(
-            "printf '%s\\n' {} | c++filt",
-            input
-                .iter()
-                .map(|name| format!("'{name}'"))
-                .collect::<Vec<_>>()
-                .join(" ")
-        ))
-        .output()
-        .unwrap();
-    let demangled = String::from_utf8_lossy(&output.stdout);
-    let expected: Vec<_> = names.iter().map(|(_, demangled)| *demangled).collect();
-    assert_eq!(demangled.lines().collect::<Vec<_>>(), expected);
+    for (mangled, expected) in names {
+        assert_eq!(
+            minlang::codegen::mangle::demangle(mangled).as_deref(),
+            Some(expected)
+        );
+    }
 }
 
 #[test]
 fn iterator_example_uses_expected_symbols() {
     let ir = compile_ir(Path::new("examples/iterators.pk"));
     for symbol in [
-        "_ZN9iterators9bytes_getERN9iterators5BytesEm",
-        "_ZN9iterators7first_nE4iterIyEi",
-        "_ZN9iterators5rangeEii",
+        "_P9iterators9bytes_getFRL5BytesEm",
+        "_P9iterators7first_nFIyi",
+        "_P9iterators5rangeFii",
     ] {
         assert!(ir.contains(symbol), "missing {symbol}");
     }

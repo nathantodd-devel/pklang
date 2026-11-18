@@ -68,6 +68,7 @@ minlang build examples/hello.pk            # writes ./hello
 minlang build -O2 -o hi examples/hello.pk  # optimized (-O0 to -O3), named hi
 minlang build -c examples/hello.pk         # just an object file: ./hello.o
 minlang check examples/hello.pk            # report errors without compiling
+minlang demangle _P3geo6originF            # geo::origin(); with no symbols, filters stdin
 minlang emit llvm examples/hello.pk        # print the LLVM IR
 minlang emit ast examples/hello.pk         # or the syntax tree, or `tokens`
 ```
@@ -655,7 +656,7 @@ feature compiles a stub of that backend; see `src/codegen/inkwell.rs`.
 | `enum` without data | its backing integer (`i32` by default) |
 | `enum` with data | `{ tag, payload }`, the payload sized for the largest variant |
 | `reflect` struct or enum | the same with a `ptr` to its `TypeInfo` first: `{ ptr, x, y }`, `{ ptr, tag }`, `{ ptr, tag, payload }` |
-| `TypeInfo` of a type | a `linkonce_odr` constant `@_ZTI<type>`, as C++ names its type information, defined by every module using it and merged by the linker |
+| `TypeInfo` of a type | a `linkonce_odr` constant `@_PT<type>`, defined by every module using it and merged by the linker |
 | `iter T` | a coroutine handle (`ptr`) |
 
 **Generators** are LLVM coroutines. Calling one allocates its frame with
@@ -674,14 +675,35 @@ saturate, as in Rust; the extra arguments of variadic C functions like
 `printf` get C's promotions (`f32` to `double`, narrow integers and `bool` to
 `int`, arrays to pointers).
 
-**Symbol names** follow an uncompressed subset of the Itanium C++ ABI, so
-`c++filt`, gdb and perf demangle them. A function's name includes its module
-(the file name), any enclosing functions, and its parameter types:
-`_ZN9iterators9bytes_getERN9iterators5BytesEm` is
-`iterators::bytes_get(iterators::Bytes&, unsigned long)`. Same-named
-functions in sibling blocks get a `$2` segment (`f::$2::g()`). Everything
-except `main` and `pub` items has internal linkage, so nothing else can clash
-with C libraries at link time.
+**Symbol names** use minlang's own scheme, starting with `_P`. A function's
+name includes its module (the file name), any enclosing namespaces and
+functions, and its parameter types: `_P9iterators9bytes_getFRL5BytesEm` is
+`iterators::bytes_get(&iterators::Bytes, usize)`. Same-named functions in
+sibling blocks get a `$2` segment (`f::$2::g()`). Everything except `main`
+and `pub` items has internal linkage, so nothing else can clash with C
+libraries at link time.
+
+| Symbol | Form | Example |
+|---|---|---|
+| global | `_P<path>` | `_P3geo5count` is `geo::count` |
+| function | `_P<path>F<parameter types>` | `_P3geo3addFL5PointES_` is `geo::add(geo::Point, geo::Point)` |
+| type information | `_PT<type>` | `_PTN3geo5PointE` is `typeinfo(geo::Point)` |
+| startup function | `_PI<module>` | `_PI3geo` sets `geo`'s globals |
+
+A path is its segments, each its length and then its text, ending at the
+first character that isn't a digit. Types are one letter each where they
+can be: `h` `t` `j` `y` `m` are `u8` `u16` `u32` `u64` `usize`, `a` `s` `i`
+`x` are `s8`…`s64`, `f` `d` `b` `v` `z` are `f32` `f64` `bool` `void` `any`.
+`P` is `*T`, `R` `&T`, `O` `?T`, `U` `T[?]`, `A4_` `T[4]` and `I` `iter T`, so
+unlike C++'s names, `?*T`, `T[?]` and `*T` stay apart. A struct or enum from
+the symbol's own module is `L<segments>E`, without the module, one from
+elsewhere is `N<module><segments>E`, and `S_`, `S0_`, `S1_`… repeat ones
+already written in the symbol.
+
+`c++filt`, gdb and perf don't know this scheme, so `minlang demangle` reads
+it: `minlang demangle _P3geo6originF` prints `geo::origin()`, and with no
+arguments it demangles every symbol in its input, so
+`nm prog | minlang demangle` or `perf report | minlang demangle` work.
 
 **Known limitations:**
 

@@ -222,9 +222,9 @@ fn imported_items_are_external_symbols() {
         .and_then(|module| TextBackend.emit(&module))
         .unwrap();
     assert!(ir.contains("%\"geo::Point\" = type { i32, i32 }"), "{ir}");
-    assert!(ir.contains("@_ZN3geo5countE = external global i32"), "{ir}");
+    assert!(ir.contains("@_P3geo5count = external global i32"), "{ir}");
     assert!(
-        ir.contains("declare %\"geo::Point\" @_ZN3geo6originEv()"),
+        ir.contains("declare %\"geo::Point\" @_P3geo6originF()"),
         "{ir}"
     );
 
@@ -234,13 +234,13 @@ fn imported_items_are_external_symbols() {
     let ir = codegen::lower(&geo.ast, &geo.program, Some("geo.pk"))
         .and_then(|module| TextBackend.emit(&module))
         .unwrap();
-    assert!(ir.contains("@_ZN3geo5countE = global i32 0"), "{ir}");
+    assert!(ir.contains("@_P3geo5count = global i32 0"), "{ir}");
     assert!(
-        ir.contains("define %\"geo::Point\" @_ZN3geo6originEv()"),
+        ir.contains("define %\"geo::Point\" @_P3geo6originF()"),
         "{ir}"
     );
     assert!(
-        ir.contains("define internal void @_ZN3geo6helperEv()"),
+        ir.contains("define internal void @_P3geo6helperF()"),
         "{ir}"
     );
 }
@@ -268,13 +268,13 @@ fn namespaces_merge_across_files() {
     let ir = codegen::lower(&ast, &program.unwrap(), Some("main.pk"))
         .and_then(|module| TextBackend.emit(&module))
         .unwrap();
-    assert!(ir.contains("declare i32 @_ZN3lib3std3mem4copyEv()"), "{ir}");
+    assert!(ir.contains("declare i32 @_P3lib3std3mem4copyF()"), "{ir}");
     assert!(
-        ir.contains("@_ZN3lib3std3mem4PAGEE = external global i32"),
+        ir.contains("@_P3lib3std3mem4PAGE = external global i32"),
         "{ir}"
     );
     assert!(
-        ir.contains("define internal i32 @_ZN4main3std3mem3ownEv()"),
+        ir.contains("define internal i32 @_P4main3std3mem3ownF()"),
         "{ir}"
     );
 
@@ -282,7 +282,7 @@ fn namespaces_merge_across_files() {
     let ir = codegen::lower(&lib.ast, &lib.program, Some("lib.pk"))
         .and_then(|module| TextBackend.emit(&module))
         .unwrap();
-    assert!(ir.contains("define i32 @_ZN3lib3std3mem4copyEv()"), "{ir}");
+    assert!(ir.contains("define i32 @_P3lib3std3mem4copyF()"), "{ir}");
 
     // Only `pub` items merge, and a name can't be declared twice
     let directory = project(

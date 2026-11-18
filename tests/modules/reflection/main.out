@@ -1,0 +1,11 @@
+1 2 2 1
+same Point: 1 1 1
+same ?*Shape: 1
+kinds 1 1
+(0,0)(1,1)(2,4)
+Point Pair Kind Shape
+swap 1 1 1
+Point: x@8:s32 y@12:s32
+Pair: a@8:Point b@24:Point
+Kind tag@8 Dot=1/0 Line=2/0
+Shape tag@8 Circle=0/2 Box=1/2 Empty=2/0

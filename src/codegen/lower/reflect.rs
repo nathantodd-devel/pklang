@@ -1,7 +1,7 @@
 //! Run-time type information: the `std::reflection::TypeInfo` globals that
 //! `reflect` values point to and `typeinfo(T)` returns.
 //!
-//! Each type's is a constant named `_ZTI<type>` (see `mangle::type_info`),
+//! Each type's is a constant named `_PT<type>` (see `mangle::type_info`),
 //! with its struct, enum and field descriptions beside it. Every module that
 //! uses one defines it with `linkonce_odr` linkage, so the linker keeps one
 //! copy and a type has a single address across a program.

@@ -1,0 +1,45 @@
+import std::io::printf;
+import shapes::base::{Point, Kind, Shape, origin, made};
+import geo::{swap, Pair, Point3, pair, kind_of, points, name_of, point_info, shape_info, boxed};
+
+fn describe(v: *any) {
+    let info = v._typeinfo;
+    let s = info.structure;
+    if (s != NULL) {
+        printf("%s:", info.name);
+        for (let i: usize = 0; i < s.field_count; i++; let f = s.fields[i]) {
+            printf(" %s@%zu:%s", f.name, f.offset, f.type.name);
+        }
+        printf("\n");
+    }
+    let e = info.enumeration;
+    if (e != NULL) {
+        printf("%s tag@%zu", info.name, e.tag_offset);
+        for (let i: usize = 0; i < e.entry_count; i++; let entry = e.entries[i]) {
+            printf(" %s=%llu/%zu", entry.name, entry.raw_value, entry.field_count);
+        }
+        printf("\n");
+    }
+}
+
+fn main() -> s32 {
+    let a = Point { x: 1, y: 2 };
+    let p: Pair = pair(a, origin());
+    let k = Kind::Dot;
+    let s = boxed();
+    let circle = Shape::Circle(a, 1.5);
+    let four: Point[4] = { @ };
+    printf("%d %d %d %d\n", p.b.x, p.b.y, made, geo::math::calls);
+    printf("same Point: %d %d %d\n",
+        (a._typeinfo == point_info()) as s32,
+        (p.a._typeinfo == typeinfo(Point)) as s32,
+        (s._typeinfo == typeinfo(Shape)) as s32);
+    printf("same ?*Shape: %d\n", (shape_info() == typeinfo(?*Shape)) as s32);
+    printf("kinds %d %d\n", kind_of(&circle, NULL, four, four, 4) as s32, kind_of(&s, &k, four, four, 4) as s32);
+    for q in points(3) { printf("(%d,%d)", q.x, q.y); }
+    printf("\n%s %s %s %s\n", name_of(&a), name_of(&p), name_of(&k), name_of(&s));
+    let w = swap(p, &p, NULL);
+    printf("swap %d %d %d\n", w.a.x, w.b.x, (w._typeinfo == p._typeinfo) as s32);
+    describe(&a); describe(&p); describe(&k); describe(&s);
+    0
+}

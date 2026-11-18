@@ -1,0 +1,24 @@
+import shapes::base::{Point, Kind, Shape, origin};
+import std::reflection::TypeInfo;
+
+/// Same name as base's, a different type
+pub reflect struct Pair { a: Point, b: Point }
+pub struct Point3 { p: Point, z: s32 }
+
+namespace geo::math {
+    pub fn add(a: Point, b: Point) -> Point { Point { x: a.x + b.x, y: a.y + b.y } }
+    pub let calls: s32 = 0;
+}
+
+pub fn pair(a: Point, b: Point) -> Pair { geo::math::calls += 1; Pair { a: a, b: geo::math::add(a, b) } }
+pub fn kind_of(s: &Shape, k: ?*Kind, all: Point[?], four: Point[4], n: usize) -> Kind {
+    switch (*s) { case Shape::Circle(c, r) { return Kind::Dot; } default {} }
+    if (k != NULL) { return *k; }
+    Kind::Line
+}
+pub fn points(n: s32) -> iter Point { for (let i = 0; i < n; i++) { yield Point { x: i, y: i * i }; } }
+pub fn name_of(v: *any) -> u8[?] { v._typeinfo.name }
+pub fn point_info() -> *TypeInfo { typeinfo(Point) }
+pub fn shape_info() -> *TypeInfo { typeinfo(?*Shape) }
+pub fn boxed() -> Shape { Shape::Box { lo: origin(), hi: Point { x: 2, y: 3 } } }
+pub fn swap(p: Pair, q: *Pair, r: ?*Point3) -> Pair { Pair { a: p.b, b: q.a } }

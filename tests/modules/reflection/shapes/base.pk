@@ -1,0 +1,5 @@
+pub reflect struct Point { x: s32, y: s32 }
+pub reflect enum Kind: u8 { Dot = 1, Line = 2 }
+pub reflect enum Shape { Circle(Point, f32), Box { lo: Point, hi: Point }, Empty }
+pub let made: s32 = 0;
+pub fn origin() -> Point { made += 1; Point { x: 0, y: 0 } }

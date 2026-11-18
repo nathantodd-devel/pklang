@@ -1,6 +1,6 @@
 //! Tests of the `minlang` command-line tool.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 fn minlang(args: &[&str]) -> Output {
@@ -313,6 +313,32 @@ fn type_info_is_shared_between_object_files() {
 }
 
 #[test]
+fn demangle_reads_symbols_and_filters_input() {
+    let output = minlang(&["demangle", "_P3geo6originF", "printf"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(stdout(&output), "geo::origin()\nprintf\n");
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_minlang"))
+        .arg("demangle")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    {
+        use std::io::Write;
+        let mut stdin = child.stdin.take().unwrap();
+        stdin
+            .write_all(b"0000 t _P3geo3addFL5PointES_\n0000 T main\n")
+            .unwrap();
+    }
+    let output = child.wait_with_output().unwrap();
+    assert_eq!(
+        stdout(&output),
+        "0000 t geo::add(geo::Point, geo::Point)\n0000 T main\n"
+    );
+}
+
+#[test]
 fn errors_in_imported_files_show_their_source() {
     let directory = write_project(
         "import-errors",
@@ -366,4 +392,50 @@ fn modules_example_produces_expected_output() {
     assert!(output.status.success(), "{}", stderr(&output));
     let expected = std::fs::read_to_string("examples/modules/main.out").unwrap();
     assert_eq!(stdout(&output), expected);
+}
+
+/// Three files sharing reflected types, compiled together by `run`, and each
+/// on its own by `build -c` and linked by clang, at -O0 and -O2. Each file
+/// must name what it imports exactly as the file defining it does, or linking
+/// fails, and must name type information the same, so the linker merges it
+/// into one `TypeInfo` per type.
+#[test]
+fn reflection_and_symbols_agree_across_files() {
+    if !have_clang() {
+        return;
+    }
+    let directory = Path::new("tests/modules/reflection");
+    let expected = std::fs::read_to_string(directory.join("main.out")).unwrap();
+    let output = minlang(&["run", directory.join("main.pk").to_str().unwrap()]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(stdout(&output), expected);
+
+    let scratch = scratch("reflection-objects");
+    std::fs::create_dir_all(&scratch).unwrap();
+    for optimization in ["-O0", "-O2"] {
+        let mut objects = Vec::new();
+        for file in ["shapes/base.pk", "geo.pk", "main.pk"] {
+            let object = scratch.join(Path::new(file).with_extension("o").file_name().unwrap());
+            let output = minlang(&[
+                "build",
+                "-c",
+                optimization,
+                directory.join(file).to_str().unwrap(),
+                "-o",
+                object.to_str().unwrap(),
+            ]);
+            assert!(output.status.success(), "{file}: {}", stderr(&output));
+            objects.push(object);
+        }
+        let program = scratch.join("linked");
+        let link = Command::new("clang")
+            .args(&objects)
+            .arg("-o")
+            .arg(&program)
+            .output()
+            .unwrap();
+        assert!(link.status.success(), "{}", stderr(&link));
+        let output = Command::new(&program).output().unwrap();
+        assert_eq!(stdout(&output), expected, "{optimization}");
+    }
 }
