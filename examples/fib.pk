@@ -47,55 +47,59 @@ fn new_BigInt(src: u64) -> ?*BigInt {
     return buffer;
 }
 
-fn grow_BigInt(self: *BigInt) -> s32 {
-    let new_ptr = realloc(self.parts, self.cap * 2 * 8);
+// Makes room for at least `capacity` parts, doubling as needed.
+fn reserve_BigInt(self: *BigInt, capacity: usize) -> s32 {
+    if (capacity <= self.cap) {
+        return 0;
+    }
+    let new_cap = self.cap * 2;
+    while (new_cap < capacity) {
+        new_cap *= 2;
+    }
+    let new_ptr = realloc(self.parts, new_cap * sizeof(u64));
     if (new_ptr == NULL) {
-        dprintf(2, "Failed to realloc");
+        dprintf(2, "Failed to realloc\n");
         return -1;
     }
     self.parts = new_ptr;
-    self.cap *= 2;
+    self.cap = new_cap;
     return 0;
 }
 
-fn push_BigInt(self: *BigInt, val: u64) -> s32 {
-    if (self.len >= self.cap) {
-        if (grow_BigInt(self) != 0) {
-            return -1;
-        }
+// Like `free`, does nothing given NULL
+fn free_BigInt(self: ?*BigInt) {
+    if (self == NULL) {
+        return;
     }
-    self.parts[self.len] = val;
-    self.len += 1;
-    return 0;
-}
-
-fn free_BigInt(self: *BigInt) {
     free(self.parts);
     free(self);
 }
 
+// `self += other`, in place. Room for the result is made up front, so the
+// loop is just the additions.
 fn add_assign_BigInt(self: *BigInt, other: *BigInt) -> s32 {
-    let carry:u64 = 0;
-    let max_len = if (self.len > other.len) { self.len } else { other.len };
-    for (let i: usize = 0; i < max_len; i++) {
-        let a = if (i < self.len) { self.parts[i] } else { 0 };
+    let len = if (self.len > other.len) { self.len } else { other.len };
+    // One more part for a final carry
+    if (reserve_BigInt(self, len + 1) != 0) {
+        return -1;
+    }
+    for (let i: usize = self.len; i < len; i++) {
+        self.parts[i] = 0;
+    }
+    let carry: u64 = 0;
+    for (let i: usize = 0; i < len; i++) {
+        let a = self.parts[i];
         let b = if (i < other.len) { other.parts[i] } else { 0 };
         // Adding three numbers can carry at either addition
         let partial = a + b;
         let sum = partial + carry;
-        if (i >= self.len) {
-            if (push_BigInt(self, sum) != 0) {
-                return -1;
-            }
-        } else {
-            self.parts[i] = sum;
-        }
+        self.parts[i] = sum;
         carry = if (partial < a || sum < partial) { 1 } else { 0 };
     }
+    self.len = len;
     if (carry > 0) {
-        if (push_BigInt(self, carry) != 0) {
-            return -1;
-        }
+        self.parts[len] = carry;
+        self.len = len + 1;
     }
     return 0;
 }
@@ -189,39 +193,30 @@ fn main(argc: s32, argv: u8[?][?]) -> s32  {
     let b = new_BigInt(1);
     if (a == NULL || b == NULL) {
         printf("Failed to allocate BigInt\n");
-        if (a != NULL) {
-            free_BigInt(a);
-        }
-        if (b != NULL) {
-            free_BigInt(b);
-        }
+        free_BigInt(a);
+        free_BigInt(b);
         return 1;
     }
 
-
-
+    // (a, b) = (b, a + b), adding in place and swapping
     for (let i: u64 = 2; i < n; i++) {
-        let temp = new_BigInt(0);
-        if (temp == NULL) {
-            printf("Failed to allocate BigInt\n");
-            free_BigInt(a);
-            free_BigInt(b);
-            return 1;
-        }
-        if (add_assign_BigInt(temp, a) != 0 || add_assign_BigInt(temp, b) != 0) {
+        if (add_assign_BigInt(a, b) != 0) {
             printf("Failed to add BigInts\n");
             free_BigInt(a);
             free_BigInt(b);
-            free_BigInt(temp);
             return 1;
         }
-        free_BigInt(a);
+        let sum = a;
         a = b;
-        b = temp;
+        b = sum;
     }
 
-    dprint_BigInt(b, 1);
+    let written = dprint_BigInt(b, 1);
     printf("\n");
-
+    free_BigInt(a);
+    free_BigInt(b);
+    if (written < 0) {
+        return 1;
+    }
     return 0;
 }
