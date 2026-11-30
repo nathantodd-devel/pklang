@@ -1,13 +1,45 @@
-//! Tests of the `minlang` command-line tool.
+//! Tests of the command-line tools: `pkcc`, `pkld` and the rest.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-fn minlang(args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_minlang"))
-        .args(args)
-        .output()
-        .unwrap()
+/// Every tool, and where it was built.
+const TOOLS: &[(&str, &str)] = &[
+    ("pkcc", env!("CARGO_BIN_EXE_pkcc")),
+    ("pkld", env!("CARGO_BIN_EXE_pkld")),
+    ("pkrun", env!("CARGO_BIN_EXE_pkrun")),
+    ("pkcheck", env!("CARGO_BIN_EXE_pkcheck")),
+    ("pkemit", env!("CARGO_BIN_EXE_pkemit")),
+    ("pkfilt", env!("CARGO_BIN_EXE_pkfilt")),
+    ("pklsp", env!("CARGO_BIN_EXE_pklsp")),
+];
+
+fn run_tool(path: &str, args: &[&str]) -> Output {
+    Command::new(path).args(args).output().unwrap()
+}
+
+fn pkcc(args: &[&str]) -> Output {
+    run_tool(env!("CARGO_BIN_EXE_pkcc"), args)
+}
+
+fn pkld(args: &[&str]) -> Output {
+    run_tool(env!("CARGO_BIN_EXE_pkld"), args)
+}
+
+fn pkrun(args: &[&str]) -> Output {
+    run_tool(env!("CARGO_BIN_EXE_pkrun"), args)
+}
+
+fn pkcheck(args: &[&str]) -> Output {
+    run_tool(env!("CARGO_BIN_EXE_pkcheck"), args)
+}
+
+fn pkemit(args: &[&str]) -> Output {
+    run_tool(env!("CARGO_BIN_EXE_pkemit"), args)
+}
+
+fn pkfilt(args: &[&str]) -> Output {
+    run_tool(env!("CARGO_BIN_EXE_pkfilt"), args)
 }
 
 fn stdout(output: &Output) -> String {
@@ -27,7 +59,7 @@ fn have_clang() -> bool {
 }
 
 fn scratch(name: &str) -> PathBuf {
-    let directory = std::env::temp_dir().join(format!("minlang-cli-{}", std::process::id()));
+    let directory = std::env::temp_dir().join(format!("pklang-cli-{}", std::process::id()));
     std::fs::create_dir_all(&directory).unwrap();
     directory.join(name)
 }
@@ -39,25 +71,27 @@ fn write_program(name: &str, source: &str) -> String {
 }
 
 #[test]
-fn help_lists_the_commands() {
-    let output = minlang(&["--help"]);
-    assert!(output.status.success());
-    for command in ["run", "build", "check", "emit"] {
-        assert!(stdout(&output).contains(command), "{}", stdout(&output));
+fn every_tool_describes_itself() {
+    for (name, path) in TOOLS {
+        let run = |flag: &str| Command::new(path).arg(flag).output().unwrap();
+        let version = run("--version");
+        assert!(stdout(&version).starts_with(&format!("{name} ")), "{name}");
+        let help = run("--help");
+        assert!(help.status.success());
+        assert!(stdout(&help).contains(&format!("Usage: {name}")), "{name}");
     }
-    assert!(stdout(&minlang(&["--version"])).starts_with("minlang "));
 }
 
 #[test]
 fn missing_arguments_are_usage_errors() {
-    let output = minlang(&["run"]);
+    let output = pkrun(&[]);
     assert_eq!(output.status.code(), Some(2));
-    assert!(stderr(&output).contains("Usage: minlang run"));
+    assert!(stderr(&output).contains("Usage: pkrun"));
 }
 
 #[test]
 fn check_is_silent_on_success() {
-    let output = minlang(&["check", "examples/hello.pk"]);
+    let output = pkcheck(&["examples/hello.pk"]);
     assert!(output.status.success());
     assert_eq!(stdout(&output), "");
     assert_eq!(stderr(&output), "");
@@ -69,7 +103,7 @@ fn errors_show_the_source_line() {
         "bad.pk",
         "fn f() -> s32 {\n    let a = count + 1;\n    a\n}\n",
     );
-    let output = minlang(&["check", &file]);
+    let output = pkcheck(&[&file]);
     assert_eq!(output.status.code(), Some(1));
     let expected = format!(
         "error: Undefined name 'count'\n \
@@ -85,10 +119,10 @@ fn errors_show_the_source_line() {
 #[test]
 fn errors_from_every_stage_are_rendered() {
     let lexer = write_program("lex.pk", "let a = $;\n");
-    assert!(stderr(&minlang(&["check", &lexer])).contains("Unexpected character '$'"));
+    assert!(stderr(&pkcheck(&[&lexer])).contains("Unexpected character '$'"));
 
     let parser = write_program("parse.pk", "let a = ;\nlet b = ;\n");
-    let output = stderr(&minlang(&["check", &parser]));
+    let output = stderr(&pkcheck(&[&parser]));
     assert!(output.contains("2 | let b = ;"), "{output}");
     assert!(output.ends_with("due to 2 errors\n"), "{output}");
 }
@@ -96,36 +130,30 @@ fn errors_from_every_stage_are_rendered() {
 #[test]
 fn colors_only_when_asked() {
     let file = write_program("color.pk", "let a = b;\n");
-    assert!(!stderr(&minlang(&["check", &file])).contains('\x1b'));
-    assert!(stderr(&minlang(&["--color", "always", "check", &file])).contains("\x1b[1;31merror"));
+    assert!(!stderr(&pkcheck(&[&file])).contains('\x1b'));
+    assert!(stderr(&pkcheck(&["--color", "always", &file])).contains("\x1b[1;31merror"));
 }
 
 #[test]
 fn missing_files_are_reported() {
-    let output = minlang(&["check", "does-not-exist.pk"]);
+    let output = pkcheck(&["does-not-exist.pk"]);
     assert_eq!(output.status.code(), Some(1));
     assert!(stderr(&output).starts_with("error: could not read `does-not-exist.pk`"));
 }
 
 #[test]
 fn emit_prints_each_stage() {
-    let tokens = minlang(&["emit", "tokens", "examples/basic.pk"]);
+    let tokens = pkemit(&["tokens", "examples/basic.pk"]);
     assert!(stdout(&tokens).contains("\"type\": \"Keyword\""));
 
-    let ast = minlang(&["emit", "ast", "examples/basic.pk"]);
+    let ast = pkemit(&["ast", "examples/basic.pk"]);
     assert!(stdout(&ast).contains("\"type\": \"FunctionDeclarationExpression\""));
 
-    let llvm = minlang(&["emit", "llvm", "examples/basic.pk"]);
+    let llvm = pkemit(&["llvm", "examples/basic.pk"]);
     assert!(stdout(&llvm).contains("define i32 @main("));
 
     let path = scratch("basic.ll");
-    let output = minlang(&[
-        "emit",
-        "llvm",
-        "examples/basic.pk",
-        "-o",
-        path.to_str().unwrap(),
-    ]);
+    let output = pkemit(&["llvm", "examples/basic.pk", "-o", path.to_str().unwrap()]);
     assert_eq!(stdout(&output), "");
     assert!(
         std::fs::read_to_string(path)
@@ -136,11 +164,8 @@ fn emit_prints_each_stage() {
 
 #[test]
 fn timings_only_with_time() {
-    assert_eq!(
-        stderr(&minlang(&["emit", "tokens", "examples/basic.pk"])),
-        ""
-    );
-    let output = stderr(&minlang(&["--time", "emit", "llvm", "examples/basic.pk"]));
+    assert_eq!(stderr(&pkemit(&["tokens", "examples/basic.pk"])), "");
+    let output = stderr(&pkemit(&["--time", "llvm", "examples/basic.pk"]));
     for stage in ["Tokenizing", "Parsing", "Checking", "Generating code"] {
         assert!(output.contains(stage), "{output}");
     }
@@ -151,11 +176,11 @@ fn run_passes_arguments_and_exit_code() {
     if !have_clang() {
         return;
     }
-    let output = minlang(&["run", "examples/hello.pk", "--", "a", "b"]);
+    let output = pkrun(&["examples/hello.pk", "--", "a", "b"]);
     assert!(output.status.success());
     assert!(stdout(&output).contains("2 arguments\n"));
 
-    let output = minlang(&["run", "-O2", "tests/programs/functions.pk"]);
+    let output = pkrun(&["-O2", "tests/programs/functions.pk"]);
     assert_eq!(output.status.code(), Some(7));
     assert_eq!(stdout(&output), "2432902008176640000\n24\n");
 }
@@ -169,8 +194,8 @@ fn build_names_the_output_after_the_file() {
     std::fs::create_dir_all(&directory).unwrap();
     let source = std::fs::canonicalize("examples/structs.pk").unwrap();
 
-    let output = Command::new(env!("CARGO_BIN_EXE_minlang"))
-        .args(["build", source.to_str().unwrap()])
+    let output = Command::new(env!("CARGO_BIN_EXE_pkcc"))
+        .args([source.to_str().unwrap()])
         .current_dir(&directory)
         .output()
         .unwrap();
@@ -208,9 +233,9 @@ fn main() -> s32 {
 
 #[test]
 fn a_missing_standard_library_is_reported() {
-    let output = Command::new(env!("CARGO_BIN_EXE_minlang"))
-        .args(["check", "examples/basic.pk"])
-        .env("MINLANG_STD", "/nonexistent/std")
+    let output = Command::new(env!("CARGO_BIN_EXE_pkcheck"))
+        .args(["examples/basic.pk"])
+        .env("PKLANG_STD", "/nonexistent/std")
         .output()
         .unwrap();
     assert!(!output.status.success());
@@ -227,7 +252,7 @@ fn run_links_imported_files() {
         return;
     }
     let directory = write_project("imports", &[("shapes/geo.pk", GEO), ("main.pk", MAIN)]);
-    let output = minlang(&["run", directory.join("main.pk").to_str().unwrap()]);
+    let output = pkrun(&[directory.join("main.pk").to_str().unwrap()]);
     assert!(output.status.success(), "{}", stderr(&output));
     assert_eq!(stdout(&output), "4 6\n");
 }
@@ -239,7 +264,7 @@ fn build_c_compiles_one_file_to_an_object() {
     }
     let directory = write_project("objects", &[("shapes/geo.pk", GEO), ("main.pk", MAIN)]);
     let build = |args: &[&str]| {
-        let output = Command::new(env!("CARGO_BIN_EXE_minlang"))
+        let output = Command::new(env!("CARGO_BIN_EXE_pkcc"))
             .args(args)
             .current_dir(&directory)
             .output()
@@ -247,8 +272,8 @@ fn build_c_compiles_one_file_to_an_object() {
         assert!(output.status.success(), "{}", stderr(&output));
     };
     // Named after the file, with `.o`, unless `-o` says otherwise
-    build(&["build", "-c", "main.pk"]);
-    build(&["build", "-c", "shapes/geo.pk", "-o", "geo-object.o"]);
+    build(&["-c", "main.pk"]);
+    build(&["-c", "shapes/geo.pk", "-o", "geo-object.o"]);
     assert!(directory.join("main.o").is_file());
 
     let link = Command::new("clang")
@@ -290,13 +315,13 @@ fn type_info_is_shared_between_object_files() {
         "reflect",
         &[("geo.pk", REFLECT_GEO), ("main.pk", REFLECT_MAIN)],
     );
-    let output = minlang(&["run", directory.join("main.pk").to_str().unwrap()]);
+    let output = pkrun(&[directory.join("main.pk").to_str().unwrap()]);
     assert!(output.status.success(), "{}", stderr(&output));
     assert_eq!(stdout(&output), "1 1 Point\n");
 
     for file in ["geo.pk", "main.pk"] {
-        let output = Command::new(env!("CARGO_BIN_EXE_minlang"))
-            .args(["build", "-c", file])
+        let output = Command::new(env!("CARGO_BIN_EXE_pkcc"))
+            .args(["-c", file])
             .current_dir(&directory)
             .output()
             .unwrap();
@@ -314,12 +339,11 @@ fn type_info_is_shared_between_object_files() {
 
 #[test]
 fn demangle_reads_symbols_and_filters_input() {
-    let output = minlang(&["demangle", "_P3geo6originF", "printf"]);
+    let output = pkfilt(&["_P3geo6originF", "printf"]);
     assert!(output.status.success(), "{}", stderr(&output));
     assert_eq!(stdout(&output), "geo::origin()\nprintf\n");
 
-    let mut child = Command::new(env!("CARGO_BIN_EXE_minlang"))
-        .arg("demangle")
+    let mut child = Command::new(env!("CARGO_BIN_EXE_pkfilt"))
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .spawn()
@@ -347,7 +371,7 @@ fn errors_in_imported_files_show_their_source() {
             ("main.pk", "import geo::f;\n"),
         ],
     );
-    let output = minlang(&["check", directory.join("main.pk").to_str().unwrap()]);
+    let output = pkcheck(&[directory.join("main.pk").to_str().unwrap()]);
     assert_eq!(output.status.code(), Some(1));
     let geo = directory.join("geo.pk");
     let geo = geo.display();
@@ -374,7 +398,7 @@ fn modules_with_the_same_name_are_rejected() {
             ),
         ],
     );
-    let output = minlang(&["build", directory.join("geo.pk").to_str().unwrap()]);
+    let output = pkcc(&[directory.join("geo.pk").to_str().unwrap()]);
     assert_eq!(output.status.code(), Some(1));
     assert!(
         stderr(&output).contains("have the same module name"),
@@ -388,14 +412,14 @@ fn modules_example_produces_expected_output() {
     if !have_clang() {
         return;
     }
-    let output = minlang(&["run", "examples/modules/main.pk"]);
+    let output = pkrun(&["examples/modules/main.pk"]);
     assert!(output.status.success(), "{}", stderr(&output));
     let expected = std::fs::read_to_string("examples/modules/main.out").unwrap();
     assert_eq!(stdout(&output), expected);
 }
 
-/// Three files sharing reflected types, compiled together by `run`, and each
-/// on its own by `build -c` and linked by clang, at -O0 and -O2. Each file
+/// Three files sharing reflected types, compiled together by `pkrun`, and each
+/// on its own by `pkcc -c` and linked by clang, at -O0 and -O2. Each file
 /// must name what it imports exactly as the file defining it does, or linking
 /// fails, and must name type information the same, so the linker merges it
 /// into one `TypeInfo` per type.
@@ -406,7 +430,7 @@ fn reflection_and_symbols_agree_across_files() {
     }
     let directory = Path::new("tests/modules/reflection");
     let expected = std::fs::read_to_string(directory.join("main.out")).unwrap();
-    let output = minlang(&["run", directory.join("main.pk").to_str().unwrap()]);
+    let output = pkrun(&[directory.join("main.pk").to_str().unwrap()]);
     assert!(output.status.success(), "{}", stderr(&output));
     assert_eq!(stdout(&output), expected);
 
@@ -416,8 +440,7 @@ fn reflection_and_symbols_agree_across_files() {
         let mut objects = Vec::new();
         for file in ["shapes/base.pk", "geo.pk", "main.pk"] {
             let object = scratch.join(Path::new(file).with_extension("o").file_name().unwrap());
-            let output = minlang(&[
-                "build",
+            let output = pkcc(&[
                 "-c",
                 optimization,
                 directory.join(file).to_str().unwrap(),
@@ -454,18 +477,18 @@ fn executables_name_the_compiler_and_g_adds_debug_info() {
     let plain = scratch("tagged");
     let debug = scratch("debuggable");
     let build = |output: &Path, debug: bool| {
-        let mut args = vec!["build", "examples/fib.pk", "-o", output.to_str().unwrap()];
+        let mut args = vec!["examples/fib.pk", "-o", output.to_str().unwrap()];
         if debug {
             args.push("-g");
         }
-        let built = minlang(&args);
+        let built = pkcc(&args);
         assert!(built.status.success(), "{}", stderr(&built));
         std::fs::read(output).unwrap()
     };
 
     // The compiler's name is in `.comment` either way
     let plain = build(&plain, false);
-    assert!(contains(&plain, minlang::COMPILER_STRING));
+    assert!(contains(&plain, pklang::COMPILER_STRING));
     assert!(!contains(&plain, ".debug_info"));
 
     let debug = build(&debug, true);
@@ -485,13 +508,7 @@ fn g_debug_info_works_in_gdb() {
         return;
     }
     let executable = scratch("fib-gdb");
-    let built = minlang(&[
-        "build",
-        "-g",
-        "examples/fib.pk",
-        "-o",
-        executable.to_str().unwrap(),
-    ]);
+    let built = pkcc(&["-g", "examples/fib.pk", "-o", executable.to_str().unwrap()]);
     assert!(built.status.success(), "{}", stderr(&built));
     let output = Command::new("gdb")
         .args(["-q", "-batch", "-nx"])
@@ -512,4 +529,84 @@ fn g_debug_info_works_in_gdb() {
     );
     assert!(text.contains("{parts = 0x"), "{text}");
     assert!(text.contains("len = 1"), "{text}");
+}
+
+/// `std::reflection::demangle` is written in pklang, so a program calling it
+/// needs the standard library's code, which `pkcc -c` leaves out.
+const DEMANGLES: &str = "import std::io::printf;
+import std::reflection::demangle;
+import shapes::geo;
+
+fn main() -> s32 {
+    let name: u8[64]{0};
+    demangle(\"_P3geo6originF\", name, sizeof(name));
+    let p: geo::Point = geo::add(geo::Point { x: 1, y: 2 }, geo::Point { x: 3, y: 4 });
+    printf(\"%s %d\\n\", name, p.x);
+    0
+}
+";
+
+#[test]
+fn pkld_links_objects_with_the_standard_library() {
+    if !have_clang() {
+        return;
+    }
+    let directory = write_project("pkld", &[("shapes/geo.pk", GEO), ("main.pk", DEMANGLES)]);
+    let run_in = |tool: &str, args: &[&str]| {
+        let output = Command::new(tool)
+            .args(args)
+            .current_dir(&directory)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}", stderr(&output));
+    };
+    for file in ["main.pk", "shapes/geo.pk"] {
+        run_in(env!("CARGO_BIN_EXE_pkcc"), &["-c", file]);
+    }
+    for (args, program) in [
+        (&["main.o", "geo.o"][..], "a.out"),
+        (
+            &["-O2", "-L.", "-lc", "main.o", "geo.o", "-o", "linked"],
+            "linked",
+        ),
+    ] {
+        run_in(env!("CARGO_BIN_EXE_pkld"), args);
+        let output = Command::new(directory.join(program)).output().unwrap();
+        assert_eq!(stdout(&output), "geo::origin() 4\n");
+    }
+
+    // Archives work as objects do
+    run_in("ar", &["rcs", "libgeo.a", "geo.o"]);
+    for (archive, program) in [("libgeo.a", "archive"), ("-lgeo", "library")] {
+        run_in(
+            env!("CARGO_BIN_EXE_pkld"),
+            &["main.o", "-L.", archive, "-o", program],
+        );
+        let output = Command::new(directory.join(program)).output().unwrap();
+        assert_eq!(stdout(&output), "geo::origin() 4\n");
+    }
+}
+
+#[test]
+fn pkld_reports_what_it_cannot_link() {
+    assert_eq!(pkld(&[]).status.code(), Some(2));
+
+    let missing = pkld(&["does-not-exist.o"]);
+    assert_eq!(missing.status.code(), Some(1));
+    assert!(stderr(&missing).starts_with("error: could not read `does-not-exist.o`"));
+
+    if !have_clang() {
+        return;
+    }
+    // Without the file defining what it imports
+    let directory = write_project("unlinked", &[("shapes/geo.pk", GEO), ("main.pk", MAIN)]);
+    let object = directory.join("main.o");
+    let object = object.to_str().unwrap();
+    let main = directory.join("main.pk");
+    let compiled = pkcc(&["-c", main.to_str().unwrap(), "-o", object]);
+    assert!(compiled.status.success(), "{}", stderr(&compiled));
+    let program = directory.join("linked");
+    let output = pkld(&[object, "-o", program.to_str().unwrap()]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(stderr(&output).contains("undefined"), "{}", stderr(&output));
 }

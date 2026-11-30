@@ -1,4 +1,4 @@
-// Tokenizes minlang code with the TextMate grammar using the same engine as
+// Tokenizes pklang code with the TextMate grammar using the same engine as
 // VS Code, and checks the scopes given to sample tokens.
 
 const fs = require('fs');
@@ -17,8 +17,8 @@ const registry = new vsctm.Registry({
   onigLib,
   loadGrammar: async () =>
     vsctm.parseRawGrammar(
-      fs.readFileSync(path.join(__dirname, '../syntaxes/minlang.tmLanguage.json'), 'utf8'),
-      'minlang.tmLanguage.json',
+      fs.readFileSync(path.join(__dirname, '../syntaxes/pklang.tmLanguage.json'), 'utf8'),
+      'pklang.tmLanguage.json',
     ),
 });
 
@@ -46,7 +46,7 @@ function scopeOf(lines, line, text) {
 }
 
 (async () => {
-  const grammar = await registry.loadGrammar('source.minlang');
+  const grammar = await registry.loadGrammar('source.pklang');
 
   const tokens = tokenize(
     grammar,
@@ -63,27 +63,27 @@ function scopeOf(lines, line, text) {
 
   // [line, token, scope]
   const expected = [
-    [0, 'import', 'keyword.control.import.minlang'],
-    [0, 'std', 'entity.name.namespace.minlang'],
-    [0, '// say hello', 'comment.line.double-slash.minlang'],
-    [1, 'struct', 'storage.type.minlang'],
-    [1, 'Point', 'entity.name.type.minlang'],
-    [1, 'f32', 'support.type.primitive.minlang'],
-    [2, 'fn', 'storage.type.function.minlang'],
-    [2, 'area', 'entity.name.function.minlang'],
-    [2, 'Shape', 'entity.name.type.minlang'],
-    [2, '->', 'keyword.operator.minlang'],
-    [3, 'let', 'storage.type.minlang'],
-    [3, 'total', 'variable.other.minlang'],
-    [3, '0x40u8', 'constant.numeric.integer.minlang'],
-    [3, 'as', 'keyword.operator.cast.minlang'],
-    [3, '2.5f32', 'constant.numeric.float.minlang'],
-    [4, 'switch', 'keyword.control.minlang'],
-    [4, 'Circle', 'variable.other.enummember.minlang'],
-    [4, 'return', 'keyword.control.minlang'],
-    [5, 'show', 'entity.name.function.call.minlang'],
-    [5, '\\n', 'constant.character.escape.minlang'],
-    [5, 'x', 'variable.other.property.minlang'],
+    [0, 'import', 'keyword.control.import.pklang'],
+    [0, 'std', 'entity.name.namespace.pklang'],
+    [0, '// say hello', 'comment.line.double-slash.pklang'],
+    [1, 'struct', 'storage.type.pklang'],
+    [1, 'Point', 'entity.name.type.pklang'],
+    [1, 'f32', 'support.type.primitive.pklang'],
+    [2, 'fn', 'storage.type.function.pklang'],
+    [2, 'area', 'entity.name.function.pklang'],
+    [2, 'Shape', 'entity.name.type.pklang'],
+    [2, '->', 'keyword.operator.pklang'],
+    [3, 'let', 'storage.type.pklang'],
+    [3, 'total', 'variable.other.pklang'],
+    [3, '0x40u8', 'constant.numeric.integer.pklang'],
+    [3, 'as', 'keyword.operator.cast.pklang'],
+    [3, '2.5f32', 'constant.numeric.float.pklang'],
+    [4, 'switch', 'keyword.control.pklang'],
+    [4, 'Circle', 'variable.other.enummember.pklang'],
+    [4, 'return', 'keyword.control.pklang'],
+    [5, 'show', 'entity.name.function.call.pklang'],
+    [5, '\\n', 'constant.character.escape.pklang'],
+    [5, 'x', 'variable.other.property.pklang'],
   ];
   for (const [line, text, scope] of expected) {
     assert.strictEqual(scopeOf(tokens, line, text), scope, `${text} on line ${line}`);

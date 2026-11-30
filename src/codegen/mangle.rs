@@ -1,4 +1,4 @@
-//! Symbol names, in minlang's own scheme. Every symbol starts with `_P`:
+//! Symbol names, in pklang's own scheme. Every symbol starts with `_P`:
 //!
 //! | Symbol | Form | Example |
 //! |---|---|---|
@@ -26,7 +26,7 @@
 //!   already written in the same symbol
 //!
 //! [`demangle`] turns a symbol back into how it reads in source, and
-//! `minlang demangle` does it on the command line.
+//! `pkfilt` does it on the command line.
 
 use crate::checker::{CheckedProgram, IntType, Type};
 
@@ -386,7 +386,7 @@ impl Reader<'_> {
 }
 
 /// How symbol `symbol` reads in source, like `geo::add(geo::Point, s32)`, or
-/// `None` if it isn't one of minlang's. A suffix LLVM adds, like a
+/// `None` if it isn't one of pklang's. A suffix LLVM adds, like a
 /// generator's `.resume`, is kept in brackets.
 pub fn demangle(symbol: &str) -> Option<String> {
     let rest = symbol.strip_prefix("_P")?;
@@ -428,7 +428,7 @@ pub fn demangle(symbol: &str) -> Option<String> {
     Some(text)
 }
 
-/// `text` with every minlang symbol in it demangled, as `c++filt` does for
+/// `text` with every pklang symbol in it demangled, as `c++filt` does for
 /// C++: the words starting with `_P` that are symbols.
 pub fn demangle_text(text: &str) -> String {
     let symbol_char = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '$' | '.');

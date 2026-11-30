@@ -1,4 +1,4 @@
-use minlang::{
+use pklang::{
     Ast, BinaryOperator, Block, Expression, ExpressionKind, Parser, ParserError, ParserErrorKind,
     Pattern, PatternKind, Tokenizer, TypeInfo, UnaryOperator, VariantFields,
 };

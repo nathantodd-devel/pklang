@@ -173,7 +173,7 @@ fn conversions(raw: &str) -> Vec<Conversion> {
                     },
                     'f' | 'F' | 'e' | 'E' | 'g' | 'G' | 'a' | 'A' => {
                         if length == "L" {
-                            invalid = Some("minlang has no long double; drop the 'L'".to_owned());
+                            invalid = Some("pklang has no long double; drop the 'L'".to_owned());
                         }
                         wants.push(Wanted::Float);
                     }
@@ -414,7 +414,7 @@ mod tests {
         assert_eq!(messages(r#""%k""#, &[]), ["'%k' isn't a conversion"]);
         assert_eq!(
             messages(r#""%Lf""#, &[Type::Float(64)]),
-            ["minlang has no long double; drop the 'L'"]
+            ["pklang has no long double; drop the 'L'"]
         );
         assert_eq!(messages(r#""50%""#, &[]), ["The conversion is unfinished"]);
     }

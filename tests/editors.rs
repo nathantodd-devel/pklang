@@ -4,8 +4,8 @@
 use std::path::Path;
 use std::process::Command;
 
-use minlang::Keyword;
-use minlang::checker::module_members;
+use pklang::Keyword;
+use pklang::checker::module_members;
 
 fn read(path: &str) -> String {
     std::fs::read_to_string(path).unwrap_or_else(|error| panic!("{path}: {error}"))
@@ -34,8 +34,8 @@ fn primitives() -> Vec<&'static str> {
 
 #[test]
 fn tree_sitter_grammar_knows_every_keyword_and_type() {
-    let grammar = read("editors/tree-sitter-minlang/grammar.js");
-    let highlights = read("editors/tree-sitter-minlang/queries/highlights.scm");
+    let grammar = read("editors/tree-sitter-pklang/grammar.js");
+    let highlights = read("editors/tree-sitter-pklang/queries/highlights.scm");
     for keyword in keywords() {
         assert!(
             grammar.contains(&format!("'{keyword}'")),
@@ -59,9 +59,9 @@ fn tree_sitter_grammar_knows_every_keyword_and_type() {
 
 #[test]
 fn textmate_grammar_knows_every_keyword_and_type() {
-    let text = read("editors/vscode/syntaxes/minlang.tmLanguage.json");
+    let text = read("editors/vscode/syntaxes/pklang.tmLanguage.json");
     let grammar: serde_json::Value = serde_json::from_str(&text).expect("valid JSON");
-    assert_eq!(grammar["scopeName"], "source.minlang");
+    assert_eq!(grammar["scopeName"], "source.pklang");
 
     let words = |text: &str| -> Vec<String> {
         text.split(|c: char| !c.is_ascii_alphanumeric())
@@ -104,7 +104,7 @@ fn helix_highlights_match_the_shared_queries() {
             .collect()
     };
 
-    let shared = patterns(&read("editors/tree-sitter-minlang/queries/highlights.scm"));
+    let shared = patterns(&read("editors/tree-sitter-pklang/queries/highlights.scm"));
     let helix = patterns(&read("editors/helix/highlights.scm"));
     let renamed: Vec<String> = shared
         .iter()
@@ -134,11 +134,11 @@ fn helix_highlights_match_the_shared_queries() {
 #[test]
 fn shared_query_links_resolve() {
     for link in [
-        "editors/zed/languages/minlang/highlights.scm",
-        "editors/zed/languages/minlang/indents.scm",
-        "editors/zed/languages/minlang/brackets.scm",
-        "editors/neovim/queries/minlang/highlights.scm",
-        "editors/neovim/queries/minlang/indents.scm",
+        "editors/zed/languages/pklang/highlights.scm",
+        "editors/zed/languages/pklang/indents.scm",
+        "editors/zed/languages/pklang/brackets.scm",
+        "editors/neovim/queries/pklang/highlights.scm",
+        "editors/neovim/queries/pklang/indents.scm",
     ] {
         let path = Path::new(link);
         assert!(
@@ -151,7 +151,7 @@ fn shared_query_links_resolve() {
 
 #[test]
 fn semantic_token_legend_uses_standard_names() {
-    use minlang::lsp::analysis::{TokenClass, modifiers};
+    use pklang::lsp::analysis::{TokenClass, modifiers};
 
     let standard = [
         "namespace",
@@ -198,7 +198,7 @@ fn tree_sitter_tests_pass() {
     }
     let output = Command::new("tree-sitter")
         .arg("test")
-        .current_dir("editors/tree-sitter-minlang")
+        .current_dir("editors/tree-sitter-pklang")
         .output()
         .unwrap();
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -229,7 +229,7 @@ fn tree_sitter_parses_every_valid_example() {
         let output = Command::new("tree-sitter")
             .arg("parse")
             .arg(std::fs::canonicalize(&file).unwrap())
-            .current_dir("editors/tree-sitter-minlang")
+            .current_dir("editors/tree-sitter-pklang")
             .output()
             .unwrap();
         let tree = String::from_utf8_lossy(&output.stdout);

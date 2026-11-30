@@ -3,14 +3,14 @@
 
 use std::path::{Path, PathBuf};
 
-use minlang::codegen::{self, Backend, TextBackend};
-use minlang::modules::{Imported, load_imports};
-use minlang::{Ast, CheckError, CheckedProgram, Checker, Parser, Tokenizer};
+use pklang::codegen::{self, Backend, TextBackend};
+use pklang::modules::{Imported, load_imports};
+use pklang::{Ast, CheckError, CheckedProgram, Checker, Parser, Tokenizer};
 
 /// Writes `files`, as (relative path, source), to a fresh directory.
 fn project(name: &str, files: &[(&str, &str)]) -> PathBuf {
     let directory = std::env::temp_dir()
-        .join(format!("minlang-modules-{}", std::process::id()))
+        .join(format!("pklang-modules-{}", std::process::id()))
         .join(name);
     let _ = std::fs::remove_dir_all(&directory);
     for (path, source) in files {

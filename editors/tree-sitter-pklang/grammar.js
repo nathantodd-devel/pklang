@@ -1,5 +1,5 @@
 /**
- * Tree-sitter grammar for minlang, used for syntax highlighting in Zed,
+ * Tree-sitter grammar for pklang, used for syntax highlighting in Zed,
  * Neovim and Helix. It follows the compiler's parser (src/parser) closely
  * enough to highlight well, but is more lenient: the compiler is what checks
  * programs.
@@ -30,7 +30,7 @@ const PRIMITIVES = [
 const commaSep = (rule) => optional(seq(rule, repeat(seq(',', rule)), optional(',')));
 
 module.exports = grammar({
-  name: 'minlang',
+  name: 'pklang',
 
   extras: ($) => [/\s/, $.comment],
 

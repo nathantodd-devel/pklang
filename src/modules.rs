@@ -114,13 +114,13 @@ impl Prelude {
     }
 }
 
-/// The directory holding the standard library: `$MINLANG_STD` if set (and
+/// The directory holding the standard library: `$PKLANG_STD` if set (and
 /// `None` if that isn't a directory), else
-/// `lib/minlang/std` beside the `bin` directory holding the compiler (as
+/// `lib/pklang/std` beside the `bin` directory holding the compiler (as
 /// installed), else `std` beside the compiler, else the source tree's (for
 /// development builds).
 pub fn std_directory() -> Option<PathBuf> {
-    if let Some(directory) = std::env::var_os("MINLANG_STD") {
+    if let Some(directory) = std::env::var_os("PKLANG_STD") {
         return Some(PathBuf::from(directory)).filter(|directory| directory.is_dir());
     }
     let mut candidates = Vec::new();
@@ -128,7 +128,7 @@ pub fn std_directory() -> Option<PathBuf> {
         .ok()
         .and_then(|exe| exe.parent().map(Path::to_owned))
     {
-        candidates.push(bin.join("../lib/minlang/std"));
+        candidates.push(bin.join("../lib/pklang/std"));
         candidates.push(bin.join("std"));
     }
     candidates.push(Path::new(env!("CARGO_MANIFEST_DIR")).join("std"));

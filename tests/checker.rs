@@ -1,4 +1,4 @@
-use minlang::{CheckError, Checker, Parser, Tokenizer};
+use pklang::{CheckError, Checker, Parser, Tokenizer};
 
 /// Tokenizes, parses and checks `source`, returning the formatted check errors.
 fn check(source: &str) -> Vec<String> {

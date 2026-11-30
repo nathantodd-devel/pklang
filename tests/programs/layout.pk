@@ -46,7 +46,7 @@ fn main() -> s32 {
     printf("%lld %d\n", tenth - (bytes as *u8), *tenth);
 
     // Walking a string with a `u8[?]`
-    let text: u8[?] = "minlang";
+    let text: u8[?] = "pklang";
     let cursor = text;
     while (cursor[0] != 0u8) {
         cursor++;

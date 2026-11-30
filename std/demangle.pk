@@ -1,16 +1,16 @@
-//! Turning minlang's symbol names (`_P…`, see the README's "Symbol names") back into how they read in source, at run time: `_P3geo3addFL5PointES_` becomes `geo::add(geo::Point, geo::Point)`. `minlang demangle` does the same on the command line.
+//! Turning pklang's symbol names (`_P…`, see the README's "Symbol names") back into how they read in source, at run time: `_P3geo3addFL5PointES_` becomes `geo::add(geo::Point, geo::Point)`. `pkfilt` does the same on the command line.
 
 namespace std::reflection {
     /// Writes how `symbol` reads in source, like "geo::origin()", into
     /// `buffer`, as `snprintf` does: at most `size` bytes including the
     /// terminating zero, cut short if it doesn't fit. A suffix LLVM adds,
     /// like a generator's ".resume", is kept in brackets: "f(s32) [.resume]".
-    /// @arg {symbol} a minlang symbol, like one from `nm` or a backtrace
+    /// @arg {symbol} a pklang symbol, like one from `nm` or a backtrace
     /// @arg {buffer} where to write; may be NULL if `size` is 0
     /// @arg {size} how many bytes `buffer` holds
     /// @returns the length of the whole demangled name, without the zero,
     /// even if it didn't fit (so `demangle(symbol, NULL, 0)` measures it),
-    /// or -1 if `symbol` isn't a minlang symbol
+    /// or -1 if `symbol` isn't a pklang symbol
     pub fn demangle(symbol: u8[?], buffer: ?u8[?], size: usize) -> s64 {
         let output = Output { buffer: buffer, size: size, length: 0 };
         let named_at: usize[32]{0};

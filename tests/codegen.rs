@@ -4,8 +4,8 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use minlang::codegen::{self, Backend, TextBackend};
-use minlang::{Checker, Parser, Tokenizer};
+use pklang::codegen::{self, Backend, TextBackend};
+use pklang::{Checker, Parser, Tokenizer};
 
 fn have(tool: &str) -> bool {
     Command::new(tool)
@@ -15,7 +15,7 @@ fn have(tool: &str) -> bool {
 }
 
 fn scratch(name: &str) -> PathBuf {
-    let directory = std::env::temp_dir().join(format!("minlang-test-{}", std::process::id()));
+    let directory = std::env::temp_dir().join(format!("pklang-test-{}", std::process::id()));
     std::fs::create_dir_all(&directory).unwrap();
     directory.join(name)
 }
@@ -173,7 +173,7 @@ fn mangled_names_demangle() {
     ];
     for (mangled, expected) in names {
         assert_eq!(
-            minlang::codegen::mangle::demangle(mangled).as_deref(),
+            pklang::codegen::mangle::demangle(mangled).as_deref(),
             Some(expected)
         );
     }
@@ -191,7 +191,7 @@ fn iterator_example_uses_expected_symbols() {
     }
 }
 
-/// `std::reflection::demangle`, written in minlang, reads every symbol the
+/// `std::reflection::demangle`, written in pklang, reads every symbol the
 /// compiler makes for the test programs and examples exactly as the
 /// compiler's own demangler does, and rejects the same broken ones.
 #[test]
@@ -275,7 +275,7 @@ fn main(argc: s32, argv: u8[?][?]) -> s32 {
 fn every_module_names_the_compiler() {
     let ir = compile_ir(Path::new("examples/hello.pk"));
     assert!(ir.contains("!llvm.ident = !{!0}"), "{ir}");
-    assert!(ir.contains(minlang::COMPILER_STRING), "{ir}");
+    assert!(ir.contains(pklang::COMPILER_STRING), "{ir}");
     // Without debug info, no locations
     assert!(!ir.contains("!dbg"), "{ir}");
 }
@@ -303,7 +303,7 @@ fn debug_info_describes_functions_variables_and_types() {
     let ir = TextBackend.emit(&module).unwrap();
     for expected in [
         "!DICompileUnit(language: DW_LANG_C11",
-        "producer: \"minlang ",
+        "producer: \"pklang ",
         "!DIFile(filename: \"reflect.pk\"",
         "!DISubprogram(name: \"main\"",
         // Reflected structs start with `_typeinfo`

@@ -1,10 +1,10 @@
 //! Tests of the language server: its analysis directly, and the protocol by
-//! running `minlang lsp`.
+//! running `pklsp`.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Command, Stdio};
 
-use minlang::lsp::analysis::{Analysis, CompletionKind, Severity, SymbolKind, TokenClass, analyze};
+use pklang::lsp::analysis::{Analysis, CompletionKind, Severity, SymbolKind, TokenClass, analyze};
 use serde_json::{Value, json};
 
 const SOURCE: &str = "import std::io::printf;
@@ -67,7 +67,7 @@ fn clean_documents_have_no_problems() {
 
 #[test]
 fn imports_are_read_from_files_next_to_the_document() {
-    let directory = std::env::temp_dir().join(format!("minlang-lsp-{}", std::process::id()));
+    let directory = std::env::temp_dir().join(format!("pklang-lsp-{}", std::process::id()));
     std::fs::create_dir_all(&directory).unwrap();
     std::fs::write(
         directory.join("geo.pk"),
@@ -127,7 +127,7 @@ fn checker_problems_are_hidden_while_the_syntax_is_broken() {
 
 #[test]
 fn semantic_token_classes() {
-    use minlang::lsp::analysis::modifiers::{DECLARATION, DEFAULT_LIBRARY, READONLY};
+    use pklang::lsp::analysis::modifiers::{DECLARATION, DEFAULT_LIBRARY, READONLY};
 
     let analysis = analyze(SOURCE, None);
     let at = |line_text, needle| class_at(&analysis, find(SOURCE, line_text, needle));
@@ -211,7 +211,7 @@ fn hover() {
         let (line, column) = find(SOURCE, line_text, needle);
         analysis.hover(line, column + 1)
     };
-    let code = |text: &str| format!("```minlang\n{text}\n```");
+    let code = |text: &str| format!("```pklang\n{text}\n```");
 
     assert_eq!(hover("let p = Point", "p "), Some(code("let p: Point")));
     assert_eq!(
@@ -371,8 +371,7 @@ struct Client {
 
 impl Client {
     fn start(capabilities: Value) -> Self {
-        let mut process = Command::new(env!("CARGO_BIN_EXE_minlang"))
-            .arg("lsp")
+        let mut process = Command::new(env!("CARGO_BIN_EXE_pklsp"))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
@@ -447,7 +446,7 @@ fn protocol_round_trip() {
     let text = "fn main() -> s32 {\n    let x = \"🦀\"; nope + x\n}\n";
     client.notify(
         "textDocument/didOpen",
-        json!({ "textDocument": { "uri": URI, "languageId": "minlang", "version": 1, "text": text } }),
+        json!({ "textDocument": { "uri": URI, "languageId": "pklang", "version": 1, "text": text } }),
     );
     let diagnostics = client.receive();
     assert_eq!(diagnostics["method"], "textDocument/publishDiagnostics");
@@ -463,7 +462,7 @@ fn protocol_round_trip() {
         json!({ "textDocument": { "uri": URI }, "position": { "line": 1, "character": 25 } }),
     );
     // A string literal is a null-terminated byte array; `🦀` is four bytes
-    assert_eq!(hover["contents"]["value"], "```minlang\nlet x: u8[5]\n```");
+    assert_eq!(hover["contents"]["value"], "```pklang\nlet x: u8[5]\n```");
 
     let definition = client.request(
         "textDocument/definition",
@@ -516,7 +515,7 @@ fn positions_use_utf16_unless_the_client_offers_utf32() {
         let mut client = Client::start(capabilities.clone());
         client.notify(
             "textDocument/didOpen",
-            json!({ "textDocument": { "uri": URI, "languageId": "minlang", "version": 1, "text": text } }),
+            json!({ "textDocument": { "uri": URI, "languageId": "pklang", "version": 1, "text": text } }),
         );
         let diagnostics = client.receive();
         // `🦀` isn't a valid identifier character
@@ -618,7 +617,7 @@ fn f(maybe: ?*s32) {
         let (line, column) = find(source, line_text, needle);
         analysis.hover(line, column)
     };
-    let code = |text: &str| format!("```minlang\n{text}\n```");
+    let code = |text: &str| format!("```pklang\n{text}\n```");
 
     assert_eq!(
         hover("take(q)", "q"),

@@ -1,19 +1,18 @@
 # Add this to ~/.config/helix/languages.toml, then run
 # `hx --grammar fetch && hx --grammar build`, and copy highlights.scm to
-# ~/.config/helix/runtime/queries/minlang/highlights.scm.
+# ~/.config/helix/runtime/queries/pklang/highlights.scm.
 
 [[language]]
-name = "minlang"
-scope = "source.minlang"
+name = "pklang"
+scope = "source.pklang"
 file-types = ["pk"]
 comment-token = "//"
 indent = { tab-width = 4, unit = "    " }
-language-servers = ["minlang"]
+language-servers = ["pklsp"]
 
-[language-server.minlang]
-command = "minlang"
-args = ["lsp"]
+[language-server.pklsp]
+command = "pklsp"
 
 [[grammar]]
-name = "minlang"
-source = { git = "https://github.com/nathantodd-devel/minlang", rev = "main", subpath = "editors/tree-sitter-minlang" }
+name = "pklang"
+source = { git = "https://github.com/nathantodd-devel/minlang", rev = "main", subpath = "editors/tree-sitter-pklang" }

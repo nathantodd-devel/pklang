@@ -28,7 +28,7 @@ pub fn primitive(name: &str) -> Option<Type> {
 }
 
 /// A built-in module. `types` is the only one: the standard library is
-/// written in minlang, in the `std` directory shipped with the compiler.
+/// written in pklang, in the `std` directory shipped with the compiler.
 pub struct Module {
     pub name: &'static str,
 }

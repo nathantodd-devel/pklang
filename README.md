@@ -1,4 +1,4 @@
-# minlang
+# pklang
 
 A small, C-like systems language with explicitly sized integer/float types —
 and the Rust compiler that turns it into native executables through LLVM.
@@ -61,29 +61,30 @@ Requires a Rust toolchain (edition 2024) and LLVM 21's development files
 (`llvm-devel` on Fedora, `llvm-21-dev` from [apt.llvm.org](https://apt.llvm.org)
 on Debian and Ubuntu), found through `llvm-config`; set
 `LLVM_SYS_211_PREFIX` if it's somewhere else. Executables are linked with the
-system's C compiler: `cc`, or `$CC`. Install the `minlang` command with
-`cargo install --path .`, or use `cargo run --` in its place below.
+system's C compiler: `cc`, or `$CC`. Install the tools with
+`cargo install --path .`, or use `cargo run --bin pkcc --` (or another tool's
+name) in place of `pkcc` below.
 
 Without LLVM's development files, `cargo build --no-default-features` builds
-a `minlang` that writes `.ll` text and has `clang` compile it instead.
+tools that write `.ll` text and have `clang` compile it instead.
 
 ```bash
-minlang run examples/hello.pk              # compile and run
-minlang run examples/hello.pk -- a b       # pass arguments to the program
-minlang build examples/hello.pk            # writes ./hello
-minlang build -O2 -o hi examples/hello.pk  # optimized (-O0 to -O3), named hi
-minlang build -c examples/hello.pk         # just an object file: ./hello.o
-minlang build -g examples/fib.pk           # with debug info, for gdb or lldb
-minlang check examples/hello.pk            # report errors without compiling
-minlang demangle _P3geo6originF            # geo::origin(); with no symbols, filters stdin
-minlang emit llvm examples/hello.pk        # print the LLVM IR
-minlang emit ast examples/hello.pk         # or the syntax tree, or `tokens`
+pkrun examples/hello.pk              # compile and run
+pkrun examples/hello.pk -- a b       # pass arguments to the program
+pkcc examples/hello.pk               # writes ./hello
+pkcc -O2 -o hi examples/hello.pk     # optimized (-O0 to -O3), named hi
+pkcc -c examples/hello.pk            # just an object file: ./hello.o
+pkcc -g examples/fib.pk              # with debug info, for gdb or lldb
+pkld -o hello hello.o                # link object files, with the standard library
+pkcheck examples/hello.pk            # report errors without compiling
+pkfilt _P3geo6originF                # geo::origin(); with no symbols, filters stdin
+pkemit llvm examples/hello.pk        # print the LLVM IR
+pkemit ast examples/hello.pk         # or the syntax tree, or `tokens`
 ```
 
-`build` and `run` also compile and link the files the program imports (see
-[Modules](#modules)). `run` exits with the program's exit code. `--time` prints how long each
-compiler stage takes, and `minlang help <command>` describes each command's
-options.
+`pkcc` and `pkrun` also compile and link the files the program imports (see
+[Modules](#modules)). `pkrun` exits with the program's exit code. `--time` prints how long each
+compiler stage takes, and each tool's `--help` describes its options.
 
 Errors show the line they're on, and the parser and checker recover after an
 error, so every problem is reported in one run:
@@ -115,7 +116,7 @@ or through clang with `--no-default-features`; run both to test both.
 
 ## Editor support
 
-`minlang lsp` is a language server. It reports errors as you type, and
+`pklsp` is a language server. It reports errors as you type, and
 provides hover (types and signatures), go to definition, find references,
 highlight of matching names, rename, the document outline, and completion of
 keywords, types, names in scope, enum variants after `Enum::` and fields
@@ -125,10 +126,10 @@ It also warns about format strings that don't fit their arguments (see
 [`@CFormat`](#standard-library)).
 
 For instant coloring before the server answers, there's a tree-sitter grammar
-(`editors/tree-sitter-minlang`, used by Zed, Neovim and Helix) and a TextMate
+(`editors/tree-sitter-pklang`, used by Zed, Neovim and Helix) and a TextMate
 grammar (used by VS Code).
 
-All of them need `minlang` on the `PATH`:
+All of them need `pklsp` on the `PATH`:
 
 ```bash
 cargo install --path .
@@ -136,12 +137,12 @@ cargo install --path .
 
 **Zed:** run *zed: install dev extension* and pick `editors/zed`. Zed builds
 the grammar from the commit named in `editors/zed/extension.toml`, so that
-commit must contain `editors/tree-sitter-minlang`. For a local checkout, point
-`repository` at `file:///path/to/minlang` and `rev` at a local commit.
+commit must contain `editors/tree-sitter-pklang`. For a local checkout, point
+`repository` at `file:///path/to/pklang` and `rev` at a local commit.
 
 **VS Code:** in `editors/vscode`, run `npm install`, then either open the
 folder and press F5 to try it, or package it with
-`npx @vscode/vsce package` and install the `.vsix`. The `minlang.server.path`
+`npx @vscode/vsce package` and install the `.vsix`. The `pklang.server.path`
 setting picks a different executable.
 
 **Neovim (0.11+):** build the parser, then add the directory to the runtime
@@ -153,18 +154,18 @@ editors/neovim/build-parser.sh
 
 ```lua
 -- init.lua
-vim.opt.rtp:prepend('/path/to/minlang/editors/neovim')
+vim.opt.rtp:prepend('/path/to/pklang/editors/neovim')
 ```
 
 **Helix:** follow the comments in `editors/helix/languages.toml`.
 
 The highlight queries are shared: Zed and Neovim link to
-`editors/tree-sitter-minlang/queries`, and Helix's copy differs only in capture
+`editors/tree-sitter-pklang/queries`, and Helix's copy differs only in capture
 names. `cargo test` checks that every keyword and built-in type is in each
 grammar, and that the copies agree. When `tree-sitter` is installed it also
 runs the grammar's tests and parses every example. After changing
 `grammar.js`, run `tree-sitter generate` and `tree-sitter test` in
-`editors/tree-sitter-minlang`.
+`editors/tree-sitter-pklang`.
 
 ## Syntax overview
 
@@ -322,7 +323,7 @@ The same goes for what an `extern "C" fn` takes and returns, with two more
 rules. Any struct it points to must be `extern "C"`, so a C function can't be
 handed a struct whose layout isn't guaranteed. Structs and fixed-size arrays
 can't be passed or returned by value: C passes structs in registers by rules
-minlang doesn't follow yet, and arrays as pointers, so take a `*T` or `T[?]`.
+pklang doesn't follow yet, and arrays as pointers, so take a `*T` or `T[?]`.
 
 Without a body, `extern "C" struct FILE;` is **opaque**: a C type whose
 contents are private to the C library. Its size isn't known, so it can only
@@ -401,7 +402,7 @@ describe(&Color::Green);
 `typeinfo(s32)`, `typeinfo(?*Point)`, `typeinfo(u8[4])`. There's one
 `TypeInfo` per type in a program, so two types are the same exactly when
 their `*TypeInfo`s are equal. That holds across files, including ones
-compiled separately with `build -c`.
+compiled separately with `pkcc -c`.
 
 **`std::reflection`** (in [`std/reflection.pk`](std/reflection.pk)) declares
 the descriptions, as `extern "C"` structs so C code can read them too:
@@ -416,7 +417,7 @@ the descriptions, as `extern "C"` structs so C code can read them too:
 | `EnumInfo` | `name`, `underlying_type`, `tag_offset` (where the variant is stored), `entry_count` and `entries` |
 | `EnumEntryInfo` | `name`, `raw_value`, and the `fields` of a variant with data, at offsets from the start of the enum value; a tuple variant's are named `0`, `1`… |
 
-minlang has no unions, so where C would put the per-kind details in one,
+pklang has no unions, so where C would put the per-kind details in one,
 `TypeInfo` has a field for each, set for the kinds that use it and `NULL`
 otherwise. [`examples/reflect.pk`](examples/reflect.pk) prints any reflected
 value by walking these.
@@ -452,18 +453,18 @@ passed through another module is still a `geometry::Point`. The built-in
 **Compiling.** Each file is checked once, after the files it imports, and the
 files importing it see only what its `pub` items look like. Each one compiles
 to its own LLVM module: `pub` functions and globals get external linkage,
-and the importing module declares them. `minlang build main.pk` compiles
-every imported file and links them all; `minlang build -c` compiles just the
+and the importing module declares them. `pkcc main.pk` compiles
+every imported file and links them all; `pkcc -c` compiles just the
 one file to an object file, so a program can be built piece by piece and
-linked with any C compiler:
+linked with `pkld`:
 
 ```bash
-minlang build -c shapes/geometry.pk     # writes geometry.o
-minlang build -c main.pk                # writes main.o
-clang main.o geometry.o -o main
+pkcc -c shapes/geometry.pk     # writes geometry.o
+pkcc -c main.pk                # writes main.o
+pkld main.o geometry.o -o main
 ```
 
-`minlang emit llvm` prints the named file's module only. The language
+`pkemit llvm` prints the named file's module only. The language
 server reads imported files from disk, so it sees their last saved contents.
 
 **Limits:**
@@ -512,7 +513,7 @@ fn main() -> s32 { geo::is_origin(geo::detail::origin()) as s32 }
 
 ## Checking
 
-`minlang check`, and every command that compiles, runs the checker after
+`pkcheck`, and every tool that compiles, runs the checker after
 parsing. Besides undefined names and misplaced constructs, it checks the type
 of every expression.
 
@@ -587,10 +588,10 @@ Global variables start out zeroed, so they're always considered assigned.
 
 ## Standard library
 
-The standard library is written in minlang: the `.pk` files in
+The standard library is written in pklang: the `.pk` files in
 [`std/`](std). Most of it is namespaces of `pub extern "C"` declarations of C
 library functions, and some of it, like `std::reflection::demangle`, is
-written in minlang. It's documented with `///` comments that editors show on
+written in pklang. It's documented with `///` comments that editors show on
 hover:
 
 ```rust
@@ -638,16 +639,16 @@ optional, a `?*void` or `?u8[?]`, which must be checked before it converts:
 a variadic function are promoted as in C. Functions that take function
 pointers (`qsort`) or a `va_list` can't be declared yet.
 
-**Where it's found**, like a rustup toolchain's library: `$MINLANG_STD` if
-set, else `lib/minlang/std` beside the `bin` directory holding `minlang` (so
-install `bin/minlang` and `lib/minlang/std/*.pk` under one prefix), else a
-`std` directory beside `minlang`, else this repository's `std/` for
+**Where it's found**, like a rustup toolchain's library: `$PKLANG_STD` if
+set, else `lib/pklang/std` beside the `bin` directory holding the tools (so
+install `bin/pkcc` and the rest, and `lib/pklang/std/*.pk` under one prefix), else a
+`std` directory beside the tools, else this repository's `std/` for
 development builds. The library's files are compiled into a program only if
 they define functions or globals; `extern` declarations need nothing linked.
 Those that do (only `std/demangle.pk` so far) are linked into every
-executable `build` and `run` make. An object file from `build -c` doesn't
-include them, and there's no way yet to build them on their own, so a program
-that calls them can't be linked by hand from `build -c` objects.
+executable `pkcc`, `pkrun` and `pkld` make. An object file from `pkcc -c`
+doesn't include them, so link a program that calls them with `pkld` rather
+than directly with a C compiler.
 
 ## Code generation
 
@@ -663,19 +664,19 @@ The compiler lowers the checked program to a backend-neutral, LLVM-shaped IR
   which coroutine intrinsics pass between them, so calls are built through
   `llvm-sys` with the same builder.
 - The **text** backend (`src/codegen/text.rs`) writes `.ll`. It's what
-  `minlang emit llvm` prints, and with `--no-default-features`, clang
+  `pkemit llvm` prints, and with `--no-default-features`, clang
   compiles it instead.
 
 Every object file names the compiler that built it in its `.comment` section
-(`readelf -p .comment hello` shows `minlang 0.1.0 (...)`, from
-`minlang::COMPILER_STRING`).
+(`readelf -p .comment hello` shows `pklang 0.1.0 (...)`, from
+`pklang::COMPILER_STRING`).
 
-**Debug info.** With `-g` (on `build`, `run` and `emit llvm`), modules carry
+**Debug info.** With `-g` (on `pkcc`, `pkrun` and `pkemit llvm`), modules carry
 DWARF 4 debug info, so gdb and lldb can set breakpoints by function name or
 line, step through source, and print variables:
 
 ```text
-$ minlang build -g examples/fib.pk && gdb -q ./fib
+$ pkcc -g examples/fib.pk && gdb -q ./fib
 (gdb) break add_assign_BigInt
 (gdb) run 12
 Breakpoint 1, add_assign_BigInt (self=0x4062a0, other=0x406350) at fib.pk:81
@@ -689,7 +690,7 @@ $1 = {parts = 0x4062c0, len = 1, cap = 16}
   look functions up by the name in the debug info), its signature, and its
   parameters and local variables.
 - Types are described as C would declare them: integers and floats by their
-  minlang names, `u8` as a character so `u8[?]` prints as a string, `T[?]`
+  pklang names, `u8` as a character so `u8[?]` prints as a string, `T[?]`
   as a pointer to `T`, `?*T` as `*T`. A plain enum is a C enum; an enum with
   data, or a `reflect` one, is a struct of `_typeinfo` (if reflected), `tag`
   (a C enum of the variants) and `payload`, a union of each variant's fields
@@ -701,7 +702,7 @@ $1 = {parts = 0x4062c0, len = 1, cap = 16}
 
 **How values are represented:**
 
-| minlang | LLVM |
+| pklang | LLVM |
 |---|---|
 | `u8`…`u64`, `s8`…`s64`, `usize` | `i8`…`i64` (`usize` is 64-bit) |
 | `f32`, `f64`, `bool` | `float`, `double`, `i1` |
@@ -731,7 +732,7 @@ saturate, as in Rust; the extra arguments of variadic C functions like
 `printf` get C's promotions (`f32` to `double`, narrow integers and `bool` to
 `int`, arrays to pointers).
 
-**Symbol names** use minlang's own scheme, starting with `_P`. A function's
+**Symbol names** use pklang's own scheme, starting with `_P`. A function's
 name includes its module (the file name), any enclosing namespaces and
 functions, and its parameter types: `_P9iterators9bytes_getFRL5BytesEm` is
 `iterators::bytes_get(&iterators::Bytes, usize)`. Same-named functions in
@@ -757,10 +758,10 @@ elsewhere is `N<module><segments>E`, and `S_`, `S0_`, `S1_`… repeat ones
 already written in the symbol.
 
 Programs can demangle at run time with `std::reflection::demangle`, written
-in minlang in [`std/demangle.pk`](std/demangle.pk). It works like `snprintf`:
+in pklang in [`std/demangle.pk`](std/demangle.pk). It works like `snprintf`:
 it writes as much as fits, always ends with a zero, and returns the whole
 length, so passing `NULL, 0` measures it. It returns -1 for something that
-isn't a minlang symbol:
+isn't a pklang symbol:
 
 ```rust
 import std::reflection::demangle;
@@ -771,10 +772,10 @@ if (demangle("_P3geo3addFL5PointES_", name, sizeof(name)) >= 0) {
 }
 ```
 
-`c++filt`, gdb and perf don't know this scheme, so `minlang demangle` reads
-it: `minlang demangle _P3geo6originF` prints `geo::origin()`, and with no
+`c++filt`, gdb and perf don't know this scheme, so `pkfilt` reads
+it: `pkfilt _P3geo6originF` prints `geo::origin()`, and with no
 arguments it demangles every symbol in its input, so
-`nm prog | minlang demangle` or `perf report | minlang demangle` work.
+`nm prog | pkfilt` or `perf report | pkfilt` work.
 
 **Known limitations:**
 
@@ -784,7 +785,7 @@ arguments it demangles every symbol in its input, so
 - There are no bounds checks. Shifting by the type's width or more, and
   dividing by zero, are undefined.
 - Layout assumes x86-64. Structs and arrays are passed by value between
-  minlang functions, which isn't the C ABI.
+  pklang functions, which isn't the C ABI.
 - No debug info.
 
 ## Project layout
@@ -813,8 +814,9 @@ src/
   diagnostic.rs  Renders errors with their source line
   error.rs     Shared GenericError<K> positioned error type
   lib.rs       Library root
-  main.rs      The `minlang` command
-editors/       Editor support: tree-sitter-minlang/ (grammar and queries),
+  cli.rs       What the command-line tools share
+  bin/         The tools: pkcc, pkld, pkrun, pkcheck, pkemit, pkfilt, pklsp
+editors/       Editor support: tree-sitter-pklang/ (grammar and queries),
                zed/, vscode/, neovim/, helix/
 examples/      Sample .pk source files, with expected output in .out files
 tests/         Integration tests (tokenizer.rs, parser.rs, checker.rs,

@@ -1,0 +1,1 @@
+../../../tree-sitter-pklang/queries/highlights.scm

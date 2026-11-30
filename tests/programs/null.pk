@@ -14,7 +14,7 @@ fn main() -> s32 {
     }
     let q: *s32 = p;
     printf("%d %d %d %d\n", nothing == NULL, q != NULL, find("hello", 'l'), find("hello", 'z'));
-    let none: ?u8[?] = std::process::getenv("MINLANG_SURELY_UNSET");
+    let none: ?u8[?] = std::process::getenv("PKLANG_SURELY_UNSET");
     printf("%d\n", none == NULL);
     std::mem::free(p);
     0

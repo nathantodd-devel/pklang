@@ -24,7 +24,7 @@ pub use lower::{lower, lower_module};
 pub use text::TextBackend;
 
 /// The standard library's modules that define code, which every executable
-/// links: functions written in minlang, like `std::reflection::demangle`.
+/// links: functions written in pklang, like `std::reflection::demangle`.
 pub fn standard_modules() -> Result<Vec<ir::Module>, CodegenError> {
     let prelude = crate::modules::prelude();
     prelude

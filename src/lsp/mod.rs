@@ -1,4 +1,4 @@
-//! The language server, run with `minlang lsp`. It speaks LSP over standard
+//! The language server, run with `pklsp`. It speaks LSP over standard
 //! input and output, and analyzes each open document whenever it changes.
 
 pub mod analysis;
@@ -118,7 +118,7 @@ pub fn run() -> Result<()> {
     let capabilities = capabilities(encoding);
     let result = serde_json::json!({
         "capabilities": capabilities,
-        "serverInfo": { "name": "minlang", "version": env!("CARGO_PKG_VERSION") },
+        "serverInfo": { "name": "pklang", "version": env!("CARGO_PKG_VERSION") },
     });
     connection.initialize_finish(id, result)?;
 
@@ -480,7 +480,7 @@ impl Server {
                     analysis::Severity::Error => DiagnosticSeverity::ERROR,
                     analysis::Severity::Warning => DiagnosticSeverity::WARNING,
                 }),
-                source: Some("minlang".to_owned()),
+                source: Some("pklang".to_owned()),
                 message: problem.message.clone(),
                 ..Diagnostic::default()
             })

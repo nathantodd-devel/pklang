@@ -1,9 +1,9 @@
 {
-  "name": "minlang",
-  "displayName": "minlang",
-  "description": "minlang support: syntax highlighting, and the minlang language server for errors, hover, go-to-definition and more.",
+  "name": "pklang",
+  "displayName": "pklang",
+  "description": "pklang support: syntax highlighting, and the pklang language server for errors, hover, go-to-definition and more.",
   "version": "0.1.0",
-  "publisher": "minlang",
+  "publisher": "pklang",
   "license": "UNLICENSED",
   "repository": {
     "type": "git",
@@ -19,9 +19,9 @@
   "contributes": {
     "languages": [
       {
-        "id": "minlang",
+        "id": "pklang",
         "aliases": [
-          "minlang"
+          "pklang"
         ],
         "extensions": [
           ".pk"
@@ -31,18 +31,18 @@
     ],
     "grammars": [
       {
-        "language": "minlang",
-        "scopeName": "source.minlang",
-        "path": "./syntaxes/minlang.tmLanguage.json"
+        "language": "pklang",
+        "scopeName": "source.pklang",
+        "path": "./syntaxes/pklang.tmLanguage.json"
       }
     ],
     "configuration": {
-      "title": "minlang",
+      "title": "pklang",
       "properties": {
-        "minlang.server.path": {
+        "pklang.server.path": {
           "type": "string",
-          "default": "minlang",
-          "description": "The `minlang` executable to run the language server with."
+          "default": "pklsp",
+          "description": "The `pklsp` executable to run the language server with."
         }
       }
     }

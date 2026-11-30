@@ -1,7 +1,7 @@
-use minlang::{Token, TokenKind, TokenType, Tokenizer};
 use num_bigint::BigUint;
+use pklang::{Token, TokenKind, TokenType, Tokenizer};
 
-fn tokenize(source: &str) -> Result<Vec<Token>, Vec<minlang::TokenizerError>> {
+fn tokenize(source: &str) -> Result<Vec<Token>, Vec<pklang::TokenizerError>> {
     Tokenizer::new(source, None).tokenize()
 }
 

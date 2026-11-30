@@ -18,12 +18,24 @@ pub fn link_executable(
     output: &Path,
     optimization: u8,
 ) -> Result<(), CodegenError> {
-    build(modules, output, optimization, false)
+    link_objects(&[], modules, &[], output, optimization)
+}
+
+/// Links `objects`, compiled earlier, with `modules`, compiled now, into an
+/// executable at `output`. `options` are passed on to the C compiler.
+pub fn link_objects(
+    objects: &[PathBuf],
+    modules: &[&Module],
+    options: &[String],
+    output: &Path,
+    optimization: u8,
+) -> Result<(), CodegenError> {
+    link(objects, modules, options, output, optimization)
 }
 
 /// Compiles one module to an object file at `output`, for linking later.
 pub fn build_object(module: &Module, output: &Path, optimization: u8) -> Result<(), CodegenError> {
-    build(&[module], output, optimization, true)
+    compile(module, output, optimization)
 }
 
 /// A directory for intermediate files, removed when dropped.
@@ -34,7 +46,7 @@ impl Scratch {
         use std::sync::atomic::{AtomicUsize, Ordering};
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let directory = std::env::temp_dir().join(format!(
-            "minlang-{}-{}",
+            "pklang-{}-{}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
@@ -50,33 +62,36 @@ impl Drop for Scratch {
 }
 
 #[cfg(feature = "inkwell")]
-fn build(
-    modules: &[&Module],
-    output: &Path,
-    optimization: u8,
-    object: bool,
-) -> Result<(), CodegenError> {
+fn compile(module: &Module, output: &Path, optimization: u8) -> Result<(), CodegenError> {
     use super::Backend;
     use super::inkwell::InkwellBackend;
 
-    let backend = InkwellBackend { optimization };
-    if object {
-        let bytes = backend.emit(modules[0])?;
-        std::fs::write(output, bytes)?;
-        return Ok(());
-    }
+    let bytes = InkwellBackend { optimization }.emit(module)?;
+    std::fs::write(output, bytes)?;
+    Ok(())
+}
 
+#[cfg(feature = "inkwell")]
+fn link(
+    objects: &[PathBuf],
+    modules: &[&Module],
+    options: &[String],
+    output: &Path,
+    optimization: u8,
+) -> Result<(), CodegenError> {
     let scratch = Scratch::new()?;
-    let mut objects = Vec::new();
+    let mut compiled = Vec::new();
     for module in modules {
         let path = scratch.0.join(format!("{}.o", module.name));
-        std::fs::write(&path, backend.emit(module)?)?;
-        objects.push(path);
+        compile(module, &path, optimization)?;
+        compiled.push(path);
     }
     let linker = std::env::var("CC").unwrap_or_else(|_| "cc".to_owned());
     let mut command = Command::new(&linker);
     command
-        .args(&objects)
+        .args(objects)
+        .args(&compiled)
+        .args(options)
         // `std`'s math functions are in libm
         .arg("-lm")
         .arg("-o")
@@ -89,31 +104,50 @@ fn build(
 }
 
 #[cfg(not(feature = "inkwell"))]
-fn build(
+fn compile(module: &Module, output: &Path, optimization: u8) -> Result<(), CodegenError> {
+    let scratch = Scratch::new()?;
+    let sources = write_sources(&scratch, &[module])?;
+    let mut command = Command::new("clang");
+    command.arg("-c").arg("-x").arg("ir").args(&sources);
+    run_clang(command, output, optimization)
+}
+
+#[cfg(not(feature = "inkwell"))]
+fn link(
+    objects: &[PathBuf],
     modules: &[&Module],
+    options: &[String],
     output: &Path,
     optimization: u8,
-    object: bool,
 ) -> Result<(), CodegenError> {
+    let scratch = Scratch::new()?;
+    let sources = write_sources(&scratch, modules)?;
+    let mut command = Command::new("clang");
+    command.args(objects).arg("-x").arg("ir").args(&sources);
+    command
+        .args(options)
+        // `std`'s math functions are in libm
+        .arg("-lm");
+    run_clang(command, output, optimization)
+}
+
+/// Writes each module as `.ll` text.
+#[cfg(not(feature = "inkwell"))]
+fn write_sources(scratch: &Scratch, modules: &[&Module]) -> Result<Vec<PathBuf>, CodegenError> {
     use super::Backend;
     use super::text::TextBackend;
 
-    let scratch = Scratch::new()?;
     let mut sources = Vec::new();
     for module in modules {
         let source = scratch.0.join(format!("{}.ll", module.name));
         std::fs::write(&source, TextBackend.emit(module)?)?;
         sources.push(source);
     }
+    Ok(sources)
+}
 
-    let mut command = Command::new("clang");
-    command.arg("-x").arg("ir").args(&sources);
-    if object {
-        command.arg("-c");
-    } else {
-        // `std`'s math functions are in libm
-        command.arg("-lm");
-    }
+#[cfg(not(feature = "inkwell"))]
+fn run_clang(mut command: Command, output: &Path, optimization: u8) -> Result<(), CodegenError> {
     command
         .arg("-o")
         .arg(output)
@@ -123,7 +157,7 @@ fn build(
     run(
         command,
         "clang",
-        "clang is needed to build executables; install it, or use `minlang emit llvm` to get the LLVM IR",
+        "clang is needed to build executables; install it, or use `pkemit llvm` to get the LLVM IR",
     )
 }
 

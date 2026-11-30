@@ -1,5 +1,5 @@
-name = "minlang"
-grammar = "minlang"
+name = "pklang"
+grammar = "pklang"
 path_suffixes = ["pk"]
 line_comments = ["// "]
 tab_size = 4

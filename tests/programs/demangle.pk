@@ -15,7 +15,7 @@ fn main() -> s32 {
     show("_P9iterators5rangeFii.resume");
     show("_PI3geo");
 
-    // Not minlang symbols, or broken ones
+    // Not pklang symbols, or broken ones
     show("main");
     show("_ZN3geo6originEv");
     show("_P3ge");

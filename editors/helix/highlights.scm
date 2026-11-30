@@ -1,5 +1,5 @@
 ; Highlights for Helix: the same patterns as
-; editors/tree-sitter-minlang/queries/highlights.scm, with Helix's capture
+; editors/tree-sitter-pklang/queries/highlights.scm, with Helix's capture
 ; names. tests/editors.rs checks the two stay in step.
 
 (comment) @comment

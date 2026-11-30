@@ -945,7 +945,7 @@ impl Analysis {
     /// name, or the type of an expression.
     pub fn hover(&self, line: usize, column: usize) -> Option<String> {
         if let Some(target) = self.target_at(line, column) {
-            let mut text = format!("```minlang\n{}\n```", self.describe(target));
+            let mut text = format!("```pklang\n{}\n```", self.describe(target));
             // A `?T` checked against NULL is a `T` where it's used
             if let Target::Variable(variable) = target
                 && let Some(index) = self.token_at(line, column)
@@ -954,7 +954,7 @@ impl Analysis {
                 let info = &self.program.variables[*variable];
                 let keyword = if info.constant { "const" } else { "let" };
                 text = format!(
-                    "```minlang\n{keyword} {}: {}\n```\n\nDeclared `{}`; checked against NULL here.",
+                    "```pklang\n{keyword} {}: {}\n```\n\nDeclared `{}`; checked against NULL here.",
                     info.name,
                     self.program.type_name(&checked),
                     self.program.type_name(&info.ty),
@@ -985,7 +985,7 @@ impl Analysis {
         if matches!(ty, Type::Void | Type::Never | Type::Unknown) {
             return None;
         }
-        Some(format!("```minlang\n{}\n```", self.program.type_name(ty)))
+        Some(format!("```pklang\n{}\n```", self.program.type_name(ty)))
     }
 
     /// The type of the use of `variable` at token `index`, if checking it

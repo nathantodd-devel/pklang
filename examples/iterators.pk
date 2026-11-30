@@ -144,7 +144,7 @@ fn main(argc: s32, argv: u8[?][?], envp: u8[?][?]) -> s32 {
 
     // An optional fourth clause runs before the body on each pass, after the
     // condition has passed
-    let bytes = Bytes { data: "minlang bytes!!", len: 15 };
+    let bytes = Bytes { data: "pklang bytes!!!", len: 15 };
     let total: u32 = 0;
     for (let i: usize = 0; i < bytes_len(&bytes); i++; let byte = bytes_get(&bytes, i)) {
         total += byte;

@@ -5,9 +5,9 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use minlang::codegen;
-use minlang::{Checker, Parser, Tokenizer};
 use num_bigint::BigUint;
+use pklang::codegen;
+use pklang::{Checker, Parser, Tokenizer};
 
 const PROGRAM: &str = "examples/fib.pk";
 
@@ -33,7 +33,7 @@ fn build(optimization: u8) -> PathBuf {
         .unwrap_or_else(|errors| panic!("checker failed: {errors:?}"));
     let module = codegen::lower(&ast, &program, Some(PROGRAM)).unwrap();
 
-    let directory = std::env::temp_dir().join(format!("minlang-fib-{}", std::process::id()));
+    let directory = std::env::temp_dir().join(format!("pklang-fib-{}", std::process::id()));
     std::fs::create_dir_all(&directory).unwrap();
     let executable = directory.join(format!("fib-O{optimization}"));
     let standard = codegen::standard_modules().unwrap();
