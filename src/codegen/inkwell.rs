@@ -16,7 +16,7 @@ use inkwell::basic_block::BasicBlock;
 use inkwell::builder::Builder;
 use inkwell::context::Context;
 use inkwell::llvm_sys::core as llvm;
-use inkwell::llvm_sys::prelude::{LLVMBuilderRef, LLVMTypeRef, LLVMValueRef};
+use inkwell::llvm_sys::prelude::{LLVMBuilderRef, LLVMMetadataRef, LLVMTypeRef, LLVMValueRef};
 use inkwell::module::{Linkage as LlvmLinkage, Module as LlvmModule};
 use inkwell::passes::PassBuilderOptions;
 use inkwell::targets::{
@@ -29,6 +29,7 @@ use inkwell::values::{
 use inkwell::{AddressSpace, FloatPredicate as LlvmFloat, IntPredicate as LlvmInt};
 use inkwell::{OptimizationLevel, support::LLVMString};
 
+use super::dwarf::{self, DebugBuilder};
 use super::ir::{
     BinaryOp, Block, CastOp, FloatPredicate, Function, Instruction, IntPredicate, IrType, Linkage,
     Module, Terminator, Typed, Value,
@@ -47,7 +48,7 @@ impl Backend for InkwellBackend {
 
     fn emit(&self, module: &Module) -> Result<Vec<u8>, CodegenError> {
         let context = Context::create();
-        let llvm_module = build(&context, module)?;
+        let llvm_module = build(&context, module, self.optimization)?;
         let machine = target_machine(self.optimization)?;
         llvm_module.set_triple(&machine.get_triple());
         llvm_module.set_data_layout(&machine.get_target_data().get_data_layout());
@@ -109,8 +110,21 @@ fn target_machine(optimization: u8) -> Result<TargetMachine, CodegenError> {
 }
 
 /// Builds `module` in `context`, and checks it with LLVM's verifier.
-fn build<'ctx>(context: &'ctx Context, module: &Module) -> Result<LlvmModule<'ctx>, CodegenError> {
+fn build<'ctx>(
+    context: &'ctx Context,
+    module: &Module,
+    optimization: u8,
+) -> Result<LlvmModule<'ctx>, CodegenError> {
     let llvm_module = context.create_module(&module.name);
+    dwarf::add_ident(context.raw(), llvm_module.as_mut_ptr());
+    let debug = module.debug.then(|| {
+        DebugBuilder::new(
+            context.raw(),
+            llvm_module.as_mut_ptr(),
+            module,
+            optimization > 0,
+        )
+    });
     // One builder, used through inkwell and, for calls, through llvm-sys
     let raw_builder = unsafe { llvm::LLVMCreateBuilderInContext(context.raw()) };
     let builder = unsafe { Builder::new(raw_builder) };
@@ -122,8 +136,13 @@ fn build<'ctx>(context: &'ctx Context, module: &Module) -> Result<LlvmModule<'ct
         named: HashMap::new(),
         locals: HashMap::new(),
         blocks: HashMap::new(),
+        debug,
+        scope: None,
     };
     translator.module_items(module)?;
+    if let Some(debug) = translator.debug.take() {
+        debug.finish();
+    }
     translator
         .module
         .verify()
@@ -140,6 +159,10 @@ struct Translator<'ctx> {
     /// The function being built's parameters and instruction results.
     locals: HashMap<String, LLVMValueRef>,
     blocks: HashMap<String, BasicBlock<'ctx>>,
+    debug: Option<DebugBuilder>,
+    /// The function being built's `DISubprogram`, with debug info.
+    /// and its own location.
+    scope: Option<(LLVMMetadataRef, LLVMMetadataRef)>,
 }
 
 fn unsupported(what: impl Into<String>) -> CodegenError {
@@ -394,6 +417,14 @@ impl<'ctx> Translator<'ctx> {
             .ok_or_else(|| unsupported(format!("function `{}`", function.name)))?;
         self.locals.clear();
         self.blocks.clear();
+        self.scope = None;
+        if let (Some(debug), Some(info)) = (self.debug.as_mut(), &function.debug) {
+            let scope = debug.subprogram(value.as_value_ref(), function, info);
+            self.scope = Some((scope, debug.location(info.line, 0, scope)));
+        }
+        // No location until the body starts, as with clang, so debuggers
+        // see the prologue as ending after the parameters are stored
+        unsafe { llvm::LLVMSetCurrentDebugLocation2(self.raw_builder, std::ptr::null_mut()) };
         for (index, (_, name)) in function.params.iter().enumerate() {
             let param = value
                 .get_nth_param(index as u32)
@@ -474,6 +505,33 @@ impl<'ctx> Translator<'ctx> {
     fn instruction(&mut self, instruction: &Instruction) -> Result<(), CodegenError> {
         let b = &self.builder;
         match instruction {
+            Instruction::Location { line, column } => {
+                if let (Some(debug), Some((scope, _))) = (&self.debug, self.scope) {
+                    let location = debug.location(*line, *column, scope);
+                    unsafe { llvm::LLVMSetCurrentDebugLocation2(self.raw_builder, location) };
+                }
+            }
+            Instruction::DeclareVariable {
+                slot,
+                name,
+                ty,
+                line,
+                argument,
+            } => {
+                let slot = self.value(slot, &IrType::Ptr)?;
+                let block = b
+                    .get_insert_block()
+                    .ok_or_else(|| unsupported("a declaration outside a block"))?
+                    .as_mut_ptr();
+                if let (Some(debug), Some((scope, start))) = (self.debug.as_mut(), self.scope) {
+                    let mut location =
+                        unsafe { llvm::LLVMGetCurrentDebugLocation2(self.raw_builder) };
+                    if location.is_null() {
+                        location = start;
+                    }
+                    debug.declare(slot, name, ty, *line, *argument, scope, location, block);
+                }
+            }
             Instruction::Alloca { result, ty } => {
                 let value = b
                     .build_alloca(self.basic(ty)?, result)

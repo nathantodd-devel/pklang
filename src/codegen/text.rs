@@ -1,10 +1,13 @@
 //! The text backend: writes a module as LLVM assembly (`.ll`).
 
+use std::collections::HashMap;
 use std::fmt::Write;
 
+use super::debug;
 use super::ir::{
-    BinaryOp, Block, CastOp, Declaration, FloatPredicate, Function, Global, Instruction,
-    IntPredicate, IrType, Linkage, Module, Terminator, Typed, Value,
+    BinaryOp, Block, CastOp, DebugComposite, DebugCompositeKind, DebugEncoding, DebugType,
+    Declaration, FloatPredicate, Function, Global, Instruction, IntPredicate, IrType, Linkage,
+    Module, Terminator, Typed, Value,
 };
 use super::{Backend, CodegenError};
 
@@ -312,6 +315,8 @@ fn instruction_text(instruction: &Instruction) -> String {
             );
             text
         }
+        // Written by `block_text`, with debug info
+        Instruction::Location { .. } | Instruction::DeclareVariable { .. } => String::new(),
         Instruction::Phi {
             result,
             ty,
@@ -373,19 +378,72 @@ fn terminator_text(terminator: &Terminator) -> String {
     }
 }
 
-fn block_text(block: &Block, text: &mut String) {
+fn block_text(block: &Block, text: &mut String, mut scope: Option<&mut Scope>) {
     let _ = writeln!(text, "{}:", name('%', &block.label).trim_start_matches('%'));
     for instruction in &block.instructions {
-        let _ = writeln!(text, "  {}", instruction_text(instruction));
+        match (instruction, scope.as_deref_mut()) {
+            (Instruction::Location { line, column }, Some(scope)) => {
+                scope.location = Some(scope.metadata.location(*line, *column, scope.subprogram));
+            }
+            (Instruction::Location { .. } | Instruction::DeclareVariable { .. }, None) => {}
+            (
+                Instruction::DeclareVariable {
+                    slot,
+                    name: variable,
+                    ty,
+                    line,
+                    argument,
+                },
+                Some(scope),
+            ) => {
+                let ty = scope.metadata.ty(ty);
+                let argument = argument.map(|argument| format!("arg: {argument}, "));
+                let variable = scope.metadata.add(format!(
+                    "!DILocalVariable(name: {}, {}scope: !{}, file: !{}, line: {line}, type: {ty})",
+                    string(variable),
+                    argument.unwrap_or_default(),
+                    scope.subprogram,
+                    scope.metadata.file,
+                ));
+                let _ = writeln!(
+                    text,
+                    "    #dbg_declare(ptr {}, !{variable}, !DIExpression(), !{})",
+                    value_text(slot, &IrType::Ptr),
+                    scope.location.unwrap_or(scope.start)
+                );
+            }
+            (instruction, scope) => {
+                let _ = write!(text, "  {}", instruction_text(instruction));
+                if let Some(location) = scope.and_then(|scope| scope.location) {
+                    let _ = write!(text, ", !dbg !{location}");
+                }
+                text.push('\n');
+            }
+        }
     }
     let terminator = block
         .terminator
         .as_ref()
         .unwrap_or(&Terminator::Unreachable);
-    let _ = writeln!(text, "  {}", terminator_text(terminator));
+    let _ = write!(text, "  {}", terminator_text(terminator));
+    if let Some(location) = scope.and_then(|scope| scope.location) {
+        let _ = write!(text, ", !dbg !{location}");
+    }
+    text.push('\n');
 }
 
-fn function_text(function: &Function, text: &mut String) {
+/// The function being written's debug info.
+struct Scope<'m, 'a> {
+    metadata: &'m mut Metadata<'a>,
+    subprogram: usize,
+    /// The `DILocation` of the instructions being written: none until the
+    /// body starts.
+    location: Option<usize>,
+    /// The function's own location, for variables declared before then.
+    start: usize,
+}
+
+fn function_text(function: &Function, text: &mut String, metadata: Option<&mut Metadata>) {
     let params: Vec<_> = function
         .params
         .iter()
@@ -396,9 +454,26 @@ fn function_text(function: &Function, text: &mut String) {
     } else {
         format!(" {}", function.attributes.join(" "))
     };
+    let mut scope = match (metadata, &function.debug) {
+        (Some(metadata), Some(debug)) => {
+            let subprogram = metadata.subprogram(function, debug);
+            let start = metadata.location(debug.line, 0, subprogram);
+            Some(Scope {
+                metadata,
+                subprogram,
+                location: None,
+                start,
+            })
+        }
+        _ => None,
+    };
+    let dbg = scope
+        .as_ref()
+        .map(|scope| format!(" !dbg !{}", scope.subprogram))
+        .unwrap_or_default();
     let _ = writeln!(
         text,
-        "define {}{} {}({}){attributes} {{",
+        "define {}{} {}({}){attributes}{dbg} {{",
         linkage_text(function.linkage),
         type_text(&function.return_type),
         name('@', &function.name),
@@ -408,7 +483,7 @@ fn function_text(function: &Function, text: &mut String) {
         if index > 0 {
             text.push('\n');
         }
-        block_text(block, text);
+        block_text(block, text, scope.as_mut());
     }
     text.push_str("}\n");
 }
@@ -476,9 +551,10 @@ pub fn module_text(module: &Module) -> String {
         }
     }
 
+    let mut metadata = module.debug.then(|| Metadata::new(module));
     for function in &module.functions {
         text.push('\n');
-        function_text(function, &mut text);
+        function_text(function, &mut text, metadata.as_mut());
     }
 
     if !module.declarations.is_empty() {
@@ -488,5 +564,270 @@ pub fn module_text(module: &Module) -> String {
         }
     }
 
+    // The compiler's name, in the object file's `.comment` section
+    let ident = format!("!{{!{}}}", string(crate::COMPILER_STRING));
+    let mut named = Vec::new();
+    let mut nodes = vec![ident.clone()];
+    if let Some(mut metadata) = metadata {
+        let ident = metadata.add(ident);
+        named.push(format!("!llvm.ident = !{{!{ident}}}"));
+        let dwarf = metadata.add(format!(
+            "!{{i32 7, !\"Dwarf Version\", i32 {}}}",
+            debug::DWARF_VERSION
+        ));
+        let version = metadata.add("!{i32 2, !\"Debug Info Version\", i32 3}".to_owned());
+        named.push(format!("!llvm.dbg.cu = !{{!{}}}", metadata.unit));
+        named.push(format!("!llvm.module.flags = !{{!{dwarf}, !{version}}}"));
+        nodes = metadata.nodes;
+    } else {
+        named.push("!llvm.ident = !{!0}".to_owned());
+    }
+    text.push('\n');
+    for line in named {
+        let _ = writeln!(text, "{line}");
+    }
+    if !nodes.is_empty() {
+        text.push('\n');
+        for (id, node) in nodes.iter().enumerate() {
+            let _ = writeln!(text, "!{id} = {node}");
+        }
+    }
+
     text
+}
+
+/// A metadata string: `"..."`, with `"`, `\` and unprintable bytes escaped.
+fn string(text: &str) -> String {
+    let mut quoted = String::from("\"");
+    for byte in text.bytes() {
+        if byte == b'"' || byte == b'\\' || !(0x20..0x7f).contains(&byte) {
+            let _ = write!(quoted, "\\{byte:02X}");
+        } else {
+            quoted.push(byte as char);
+        }
+    }
+    quoted.push('"');
+    quoted
+}
+
+/// A module's numbered metadata nodes, for debug info.
+struct Metadata<'a> {
+    nodes: Vec<String>,
+    /// Nodes that aren't `distinct`, so equal ones are shared.
+    unique: HashMap<String, usize>,
+    composites: debug::CompositeSizes,
+    /// Each composite's node, numbered before any is written, since they can
+    /// refer to each other.
+    composite_nodes: HashMap<&'a str, usize>,
+    file: usize,
+    unit: usize,
+}
+
+impl<'a> Metadata<'a> {
+    fn new(module: &'a Module) -> Self {
+        let mut metadata = Self {
+            nodes: Vec::new(),
+            unique: HashMap::new(),
+            composites: debug::composite_sizes(module),
+            composite_nodes: HashMap::new(),
+            file: 0,
+            unit: 0,
+        };
+        let (file, directory) = debug::source_file(module);
+        metadata.file = metadata.add(format!(
+            "!DIFile(filename: {}, directory: {})",
+            string(&file),
+            string(&directory)
+        ));
+        metadata.unit = metadata.distinct(format!(
+            "distinct !DICompileUnit(language: DW_LANG_C11, file: !{}, producer: {}, \
+             isOptimized: false, runtimeVersion: 0, emissionKind: FullDebug, \
+             splitDebugInlining: false, nameTableKind: None)",
+            metadata.file,
+            string(crate::COMPILER_STRING)
+        ));
+
+        for composite in &module.debug_types {
+            let id = metadata.distinct(String::new());
+            metadata.composite_nodes.insert(&composite.key, id);
+        }
+        for composite in &module.debug_types {
+            let node = metadata.composite(composite);
+            let id = metadata.composite_nodes[composite.key.as_str()];
+            metadata.nodes[id] = node;
+        }
+        metadata
+    }
+
+    /// Adds a node, or finds an equal one.
+    fn add(&mut self, node: String) -> usize {
+        if let Some(&id) = self.unique.get(&node) {
+            return id;
+        }
+        let id = self.distinct(node.clone());
+        self.unique.insert(node, id);
+        id
+    }
+
+    /// Adds a node that's never shared.
+    fn distinct(&mut self, node: String) -> usize {
+        self.nodes.push(node);
+        self.nodes.len() - 1
+    }
+
+    fn location(&mut self, line: u32, column: u32, scope: usize) -> usize {
+        self.add(format!(
+            "!DILocation(line: {line}, column: {column}, scope: !{scope})"
+        ))
+    }
+
+    fn subprogram(&mut self, function: &Function, debug: &super::ir::FunctionDebug) -> usize {
+        let mut flags = vec!["DIFlagPrototyped"];
+        if debug.artificial {
+            flags.push("DIFlagArtificial");
+        }
+        let mut sp_flags = vec!["DISPFlagDefinition"];
+        if function.linkage != Linkage::External {
+            sp_flags.push("DISPFlagLocalToUnit");
+        }
+        // No `linkageName`: for C, gdb finds functions by it rather than
+        // their name, and wouldn't know `_P…` names
+        let types: Vec<_> = debug.signature.iter().map(|ty| self.ty(ty)).collect();
+        let types = self.add(format!("!{{{}}}", types.join(", ")));
+        let subroutine = self.add(format!("!DISubroutineType(types: !{types})"));
+        self.distinct(format!(
+            "distinct !DISubprogram(name: {}, scope: !{file}, file: !{file}, \
+             line: {line}, type: !{subroutine}, scopeLine: {line}, flags: {}, spFlags: {}, \
+             unit: !{})",
+            string(&debug.name),
+            flags.join(" | "),
+            sp_flags.join(" | "),
+            self.unit,
+            file = self.file,
+            line = debug.line,
+        ))
+    }
+
+    /// A type as an operand: `null` for void, otherwise `!N`.
+    fn ty(&mut self, ty: &DebugType) -> String {
+        match ty {
+            DebugType::Void => "null".to_owned(),
+            DebugType::Named(key) => match self.composite_nodes.get(key.as_str()) {
+                Some(id) => format!("!{id}"),
+                None => "null".to_owned(),
+            },
+            DebugType::Basic {
+                name,
+                bits,
+                encoding,
+            } => {
+                let encoding = match encoding {
+                    DebugEncoding::Signed => "DW_ATE_signed",
+                    DebugEncoding::Unsigned => "DW_ATE_unsigned",
+                    DebugEncoding::UnsignedChar => "DW_ATE_unsigned_char",
+                    DebugEncoding::Float => "DW_ATE_float",
+                    DebugEncoding::Boolean => "DW_ATE_boolean",
+                };
+                let id = self.add(format!(
+                    "!DIBasicType(name: {}, size: {bits}, encoding: {encoding})",
+                    string(name)
+                ));
+                format!("!{id}")
+            }
+            DebugType::Pointer(pointee) => {
+                let pointee = self.ty(pointee);
+                let id = self.add(format!(
+                    "!DIDerivedType(tag: DW_TAG_pointer_type, baseType: {pointee}, size: 64)"
+                ));
+                format!("!{id}")
+            }
+            DebugType::Array { element, count } => {
+                let (size, _) = debug::size_align(ty, &self.composites);
+                let element = self.ty(element);
+                let range = self.add(format!("!DISubrange(count: {count})"));
+                let elements = self.add(format!("!{{!{range}}}"));
+                let id = self.add(format!(
+                    "!DICompositeType(tag: DW_TAG_array_type, baseType: {element}, \
+                     size: {size}, elements: !{elements})"
+                ));
+                format!("!{id}")
+            }
+        }
+    }
+
+    fn composite(&mut self, composite: &DebugComposite) -> String {
+        let id = self.composite_nodes[composite.key.as_str()];
+        let (tag, base, elements) = match &composite.kind {
+            DebugCompositeKind::Struct(members) | DebugCompositeKind::Union(members) => {
+                let elements: Vec<_> = members
+                    .iter()
+                    .map(|member| {
+                        let ty = self.ty(&member.ty);
+                        let node = self.add(format!(
+                            "!DIDerivedType(tag: DW_TAG_member, name: {}, scope: !{id}, \
+                             file: !{}, line: {}, baseType: {ty}, size: {}, align: {}, \
+                             offset: {})",
+                            string(&member.name),
+                            self.file,
+                            composite.line,
+                            member.size * 8,
+                            member.align * 8,
+                            member.offset * 8
+                        ));
+                        format!("!{node}")
+                    })
+                    .collect();
+                let tag = if matches!(composite.kind, DebugCompositeKind::Union(_)) {
+                    "DW_TAG_union_type"
+                } else {
+                    "DW_TAG_structure_type"
+                };
+                (tag, String::new(), elements)
+            }
+            DebugCompositeKind::Enumeration { base, values } => {
+                let unsigned = matches!(
+                    **base,
+                    DebugType::Basic {
+                        encoding: DebugEncoding::Unsigned | DebugEncoding::UnsignedChar,
+                        ..
+                    }
+                );
+                let elements = values
+                    .iter()
+                    .map(|(name, value)| {
+                        let flag = if unsigned { ", isUnsigned: true" } else { "" };
+                        let value = if unsigned {
+                            (*value as u64).to_string()
+                        } else {
+                            (*value as i64).to_string()
+                        };
+                        let node = self.add(format!(
+                            "!DIEnumerator(name: {}, value: {value}{flag})",
+                            string(name)
+                        ));
+                        format!("!{node}")
+                    })
+                    .collect();
+                let base = format!("baseType: {}, ", self.ty(base));
+                ("DW_TAG_enumeration_type", base, elements)
+            }
+        };
+        let elements = self.add(format!("!{{{}}}", elements.join(", ")));
+        // A C type like `FILE`, whose fields are private
+        let declaration = if composite.size == 0 {
+            ", flags: DIFlagFwdDecl"
+        } else {
+            ""
+        };
+        format!(
+            "distinct !DICompositeType(tag: {tag}, name: {}, file: !{}, line: {}, {base}\
+             size: {}, align: {}, elements: !{elements}, identifier: {}{declaration})",
+            string(&composite.name),
+            self.file,
+            composite.line,
+            composite.size * 8,
+            composite.align * 8,
+            string(&composite.key),
+        )
+    }
 }

@@ -36,7 +36,7 @@ impl<'a> Lowerer<'a> {
         let ty = self.program.variables[variable].ty.clone();
         let ir_type = self.ir_type(&ty);
         let slot = self.alloca(ir_type);
-        self.function.variables.insert(variable, slot.clone());
+        self.bind_variable(variable, slot.clone(), None);
         self.initialize(&slot, &ty, value, fill);
     }
 

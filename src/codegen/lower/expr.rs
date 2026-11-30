@@ -130,6 +130,14 @@ impl<'a> Lowerer<'a> {
     /// Lowers `e`, returning its value, or `None` if it has none (it's a
     /// statement, or never finishes).
     pub(super) fn expr(&mut self, e: &'a Expression, hint: Option<&Type>) -> Option<Typed> {
+        let outer = self.function.location;
+        self.set_location(e.position.start);
+        let value = self.expr_at(e, hint);
+        self.restore_location(outer);
+        value
+    }
+
+    fn expr_at(&mut self, e: &'a Expression, hint: Option<&Type>) -> Option<Typed> {
         match &e.kind {
             ExpressionKind::ImportExpression { .. }
             | ExpressionKind::StructDeclarationExpression { .. }

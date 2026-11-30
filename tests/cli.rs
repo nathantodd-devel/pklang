@@ -439,3 +439,77 @@ fn reflection_and_symbols_agree_across_files() {
         assert_eq!(stdout(&output), expected, "{optimization}");
     }
 }
+
+fn contains(haystack: &[u8], needle: &str) -> bool {
+    haystack
+        .windows(needle.len())
+        .any(|window| window == needle.as_bytes())
+}
+
+#[test]
+fn executables_name_the_compiler_and_g_adds_debug_info() {
+    if !have_clang() {
+        return;
+    }
+    let plain = scratch("tagged");
+    let debug = scratch("debuggable");
+    let build = |output: &Path, debug: bool| {
+        let mut args = vec!["build", "examples/fib.pk", "-o", output.to_str().unwrap()];
+        if debug {
+            args.push("-g");
+        }
+        let built = minlang(&args);
+        assert!(built.status.success(), "{}", stderr(&built));
+        std::fs::read(output).unwrap()
+    };
+
+    // The compiler's name is in `.comment` either way
+    let plain = build(&plain, false);
+    assert!(contains(&plain, minlang::COMPILER_STRING));
+    assert!(!contains(&plain, ".debug_info"));
+
+    let debug = build(&debug, true);
+    assert!(contains(&debug, ".debug_info"));
+    assert!(contains(&debug, ".debug_line"));
+    // Functions and variables by their source names, and types by theirs
+    for name in ["add_assign_BigInt", "carry", "BigInt", "parts", "fib.pk"] {
+        assert!(contains(&debug, name), "no `{name}` in the debug info");
+    }
+}
+
+#[test]
+fn g_debug_info_works_in_gdb() {
+    let found = Command::new("gdb").arg("--version").output().is_ok();
+    if !found || !have_clang() {
+        eprintln!("skipping: gdb not found");
+        return;
+    }
+    let executable = scratch("fib-gdb");
+    let built = minlang(&[
+        "build",
+        "-g",
+        "examples/fib.pk",
+        "-o",
+        executable.to_str().unwrap(),
+    ]);
+    assert!(built.status.success(), "{}", stderr(&built));
+    let output = Command::new("gdb")
+        .args(["-q", "-batch", "-nx"])
+        .args(["-ex", "set debuginfod enabled off"])
+        .args(["-ex", "break add_assign_BigInt"])
+        .args(["-ex", "run 5"])
+        .args(["-ex", "print *self"])
+        .args(["-ex", "next"])
+        .args(["-ex", "info locals"])
+        .arg(&executable)
+        .output()
+        .unwrap();
+    let text = stdout(&output);
+    // Stopped on the body's first line, after the parameters are stored
+    assert!(
+        text.contains("add_assign_BigInt (self=0x") && text.contains("at fib.pk:81"),
+        "{text}"
+    );
+    assert!(text.contains("{parts = 0x"), "{text}");
+    assert!(text.contains("len = 1"), "{text}");
+}

@@ -75,7 +75,7 @@ impl<'a> Lowerer<'a> {
                 let value = self.load(ir_type.clone(), ptr);
                 let slot = self.alloca(ir_type);
                 self.store(value, &slot);
-                self.function.variables.insert(variable, slot);
+                self.bind_variable(variable, slot, None);
             }
             PatternKind::ValuePattern { value } => {
                 let matches = match self.program.resolutions.get(&value.id) {

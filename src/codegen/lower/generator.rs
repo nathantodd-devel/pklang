@@ -201,7 +201,7 @@ impl<'a> Lowerer<'a> {
         let value = self.load(item_type.clone(), &promise.value);
         let slot = self.alloca(item_type);
         self.store(value, &slot);
-        self.function.variables.insert(variable, slot);
+        self.bind_variable(variable, slot, None);
 
         // `break` also goes to the end, which frees the generator
         self.in_loop(&done_label, Some(&next_label), |lowerer| {

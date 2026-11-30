@@ -270,3 +270,53 @@ fn main(argc: s32, argv: u8[?][?]) -> s32 {
         assert_eq!(line, expected, "{symbol}");
     }
 }
+
+#[test]
+fn every_module_names_the_compiler() {
+    let ir = compile_ir(Path::new("examples/hello.pk"));
+    assert!(ir.contains("!llvm.ident = !{!0}"), "{ir}");
+    assert!(ir.contains(minlang::COMPILER_STRING), "{ir}");
+    // Without debug info, no locations
+    assert!(!ir.contains("!dbg"), "{ir}");
+}
+
+#[test]
+fn debug_info_describes_functions_variables_and_types() {
+    let mut programs = programs();
+    programs.extend(
+        ["basic", "hello", "structs", "iterators", "reflect", "fib"]
+            .iter()
+            .map(|name| PathBuf::from(format!("examples/{name}.pk"))),
+    );
+    for path in programs {
+        let mut module = compile_module(&path);
+        module.debug = true;
+        let ir = TextBackend.emit(&module).unwrap();
+        verify(
+            &ir,
+            &format!("{}-debug", path.file_stem().unwrap().to_str().unwrap()),
+        );
+    }
+
+    let mut module = compile_module(Path::new("examples/reflect.pk"));
+    module.debug = true;
+    let ir = TextBackend.emit(&module).unwrap();
+    for expected in [
+        "!DICompileUnit(language: DW_LANG_C11",
+        "producer: \"minlang ",
+        "!DIFile(filename: \"reflect.pk\"",
+        "!DISubprogram(name: \"main\"",
+        // Reflected structs start with `_typeinfo`
+        "!DICompositeType(tag: DW_TAG_structure_type, name: \"Point\"",
+        "!DIDerivedType(tag: DW_TAG_member, name: \"_typeinfo\"",
+        // Enums with data are a tag and a union of the variants
+        "!DICompositeType(tag: DW_TAG_enumeration_type, name: \"Color\"",
+        "!DIEnumerator(name: \"Green\"",
+        "!DICompositeType(tag: DW_TAG_union_type, name: \"Shape::payload\"",
+        "!DILocalVariable(name: \"shape\"",
+        "#dbg_declare(ptr",
+        ", !dbg !",
+    ] {
+        assert!(ir.contains(expected), "no `{expected}` in:\n{ir}");
+    }
+}

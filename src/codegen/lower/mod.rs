@@ -1,6 +1,7 @@
 //! Lowering from the checked AST to the backend-neutral IR.
 
 mod control;
+mod debug;
 mod expr;
 mod generator;
 mod pattern;
@@ -12,8 +13,8 @@ use num_bigint::BigInt;
 
 use super::CodegenError;
 use super::ir::{
-    Block, Declaration, ExternalGlobal, Function, Global, Instruction, IrType, Linkage, Module,
-    Terminator, TypeDefinition, Typed, Value,
+    Block, DebugType, Declaration, ExternalGlobal, Function, FunctionDebug, Global, Instruction,
+    IrType, Linkage, Module, Terminator, TypeDefinition, Typed, Value,
 };
 use super::layout::{self, NamedTypes};
 use super::mangle;
@@ -88,6 +89,8 @@ struct FunctionState {
     return_type: Option<Type>,
     is_main: bool,
     generator: Option<GeneratorState>,
+    /// The source line and column of the instructions being added.
+    location: Option<(u32, u32)>,
 }
 
 impl FunctionState {
@@ -107,6 +110,7 @@ impl FunctionState {
             return_type,
             is_main,
             generator: None,
+            location: None,
         }
     }
 }
@@ -131,6 +135,8 @@ pub(super) struct Lowerer<'a> {
     deferred_globals: Vec<(usize, Option<&'a Expression>, Option<&'a TypeInfo>)>,
     /// The `std::reflection::TypeInfo` globals defined so far.
     type_infos: HashSet<String>,
+    /// The keys of `module.debug_types` described so far.
+    debug_keys: HashSet<String>,
     function: FunctionState,
 }
 
@@ -140,7 +146,9 @@ pub fn lower(
     program: &CheckedProgram,
     file: Option<&str>,
 ) -> Result<Module, CodegenError> {
-    lower_module(ast, program, mangle::module_name(file))
+    let mut module = lower_module(ast, program, mangle::module_name(file))?;
+    module.source = file.map(str::to_owned);
+    Ok(module)
 }
 
 /// Lowers a checked program to an IR module named `module`, the first
@@ -176,6 +184,7 @@ impl<'a> Lowerer<'a> {
             declared: HashSet::new(),
             deferred_globals: Vec::new(),
             type_infos: HashSet::new(),
+            debug_keys: HashSet::new(),
             function: FunctionState::new(None, false),
         };
         lowerer.define_types();
@@ -513,6 +522,11 @@ impl<'a> Lowerer<'a> {
         }
 
         self.function = FunctionState::new(None, false);
+        let first = self.deferred_globals[0].0;
+        let mut location = self.program.variables[first].position.start;
+        // From the top of the file, as globals' values are set in order
+        location.col = 0;
+        self.set_location(location);
         for (variable, value, typeinfo) in std::mem::take(&mut self.deferred_globals) {
             let ptr = Value::Global(self.global_name(variable));
             let ty = self.program.variables[variable].ty.clone();
@@ -521,7 +535,13 @@ impl<'a> Lowerer<'a> {
         self.terminate(Terminator::Ret(None));
 
         let name = mangle::initializer(&self.module_name);
-        let function = self.finish_function(name.clone(), IrType::Void, Vec::new(), Vec::new());
+        let mut function = self.finish_function(name.clone(), IrType::Void, Vec::new(), Vec::new());
+        function.debug = Some(FunctionDebug {
+            name: format!("{}::$init", self.module_name),
+            line: location.line as u32 + 1,
+            artificial: true,
+            signature: vec![DebugType::Void],
+        });
         self.module.functions.push(function);
 
         let entry = IrType::Struct(vec![IrType::I32, IrType::Ptr, IrType::Ptr]);
@@ -556,6 +576,8 @@ impl<'a> Lowerer<'a> {
         let name = self.function_names[id].clone();
         let is_main = name == "main";
 
+        // Storing the parameters has no location, as with clang, so
+        // debuggers see the prologue as ending after it
         self.function = FunctionState::new(function.return_type.clone(), is_main);
 
         let mut params = Vec::new();
@@ -572,7 +594,7 @@ impl<'a> Lowerer<'a> {
                 Typed::new(ir_type.clone(), Value::Local(param.clone())),
                 &slot,
             );
-            self.function.variables.insert(variable, slot);
+            self.bind_variable(variable, slot, Some(index as u32 + 1));
             params.push((ir_type, param));
         }
 
@@ -616,6 +638,7 @@ impl<'a> Lowerer<'a> {
         };
         let mut function = self.finish_function(name, return_type, params, attributes);
         function.linkage = linkage;
+        function.debug = Some(self.function_debug(id));
         self.module.functions.push(function);
     }
 
@@ -639,6 +662,7 @@ impl<'a> Lowerer<'a> {
             params,
             attributes,
             blocks: state.blocks,
+            debug: None,
         }
     }
 
@@ -680,6 +704,7 @@ impl<'a> Lowerer<'a> {
             terminator: None,
         });
         self.function.current = self.function.blocks.len() - 1;
+        self.push_location();
     }
 
     /// Code after a `return` or `break` can't run; it goes into a block

@@ -207,6 +207,101 @@ pub enum Instruction {
         ty: IrType,
         incoming: Vec<(Value, String)>,
     },
+    /// Not an instruction: the source position of the instructions after
+    /// it, up to the next one, for debug info. 1-based, as debuggers count.
+    Location {
+        line: u32,
+        column: u32,
+    },
+    /// Not an instruction: tells the debugger that the variable `name` is
+    /// stored at `slot`, an alloca.
+    DeclareVariable {
+        slot: Value,
+        name: String,
+        ty: DebugType,
+        line: u32,
+        /// For a parameter, its position, from 1.
+        argument: Option<u32>,
+    },
+}
+
+/// How a debugger shows a type.
+#[derive(Debug, Clone, PartialEq)]
+pub enum DebugType {
+    /// What `*any` points at, or a type without a value.
+    Void,
+    Basic {
+        name: String,
+        /// Size in bits.
+        bits: u64,
+        encoding: DebugEncoding,
+    },
+    Pointer(Box<DebugType>),
+    Array {
+        element: Box<DebugType>,
+        count: u64,
+    },
+    /// A struct, enum or union in [`Module::debug_types`], by its key.
+    Named(String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DebugEncoding {
+    Signed,
+    Unsigned,
+    /// An unsigned byte, shown as a character.
+    UnsignedChar,
+    Float,
+    Boolean,
+}
+
+/// A struct, enum or union type for debug info. They're kept apart from the
+/// types that name them, so they can point at each other.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DebugComposite {
+    /// Unique in the module.
+    pub key: String,
+    /// How it's written in source, like `geo::Point`.
+    pub name: String,
+    pub line: u32,
+    /// In bytes.
+    pub size: u64,
+    pub align: u64,
+    pub kind: DebugCompositeKind,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum DebugCompositeKind {
+    Struct(Vec<DebugMember>),
+    /// Members that overlap, like the payloads of an enum's variants.
+    Union(Vec<DebugMember>),
+    Enumeration {
+        /// A `Basic` type.
+        base: Box<DebugType>,
+        values: Vec<(String, i128)>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct DebugMember {
+    pub name: String,
+    pub ty: DebugType,
+    /// In bytes.
+    pub offset: u64,
+    pub size: u64,
+    pub align: u64,
+}
+
+/// A function's source, for debug info.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FunctionDebug {
+    /// How it's written in source, like `geo::add`.
+    pub name: String,
+    pub line: u32,
+    /// Made up by the compiler, like a module's initializer.
+    pub artificial: bool,
+    /// Its return type (`Void` for none), then its parameters' types.
+    pub signature: Vec<DebugType>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -253,6 +348,7 @@ pub struct Function {
     /// Function attributes, like `presplitcoroutine`.
     pub attributes: Vec<String>,
     pub blocks: Vec<Block>,
+    pub debug: Option<FunctionDebug>,
 }
 
 /// An external function, like `printf`.
@@ -296,4 +392,11 @@ pub struct Module {
     pub external_globals: Vec<ExternalGlobal>,
     pub declarations: Vec<Declaration>,
     pub functions: Vec<Function>,
+    /// The file it's compiled from, if any, for debug info.
+    pub source: Option<String>,
+    /// Whether to describe the module for debuggers: where each
+    /// instruction came from, and functions' variables and their types.
+    /// Without it, `Location` and `DeclareVariable` are left out.
+    pub debug: bool,
+    pub debug_types: Vec<DebugComposite>,
 }

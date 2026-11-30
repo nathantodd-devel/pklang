@@ -1,3 +1,8 @@
+/// Names this compiler in what it builds: the producer of their debug info,
+/// and the `.comment` section of their object files, as `readelf -p .comment`
+/// shows.
+pub const COMPILER_STRING: &str = concat!("minlang ", env!("CARGO_PKG_VERSION"), " (2026-11-18)");
+
 pub mod checker;
 pub mod codegen;
 pub mod diagnostic;

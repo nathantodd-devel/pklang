@@ -73,6 +73,7 @@ minlang run examples/hello.pk -- a b       # pass arguments to the program
 minlang build examples/hello.pk            # writes ./hello
 minlang build -O2 -o hi examples/hello.pk  # optimized (-O0 to -O3), named hi
 minlang build -c examples/hello.pk         # just an object file: ./hello.o
+minlang build -g examples/fib.pk           # with debug info, for gdb or lldb
 minlang check examples/hello.pk            # report errors without compiling
 minlang demangle _P3geo6originF            # geo::origin(); with no symbols, filters stdin
 minlang emit llvm examples/hello.pk        # print the LLVM IR
@@ -664,6 +665,39 @@ The compiler lowers the checked program to a backend-neutral, LLVM-shaped IR
 - The **text** backend (`src/codegen/text.rs`) writes `.ll`. It's what
   `minlang emit llvm` prints, and with `--no-default-features`, clang
   compiles it instead.
+
+Every object file names the compiler that built it in its `.comment` section
+(`readelf -p .comment hello` shows `minlang 0.1.0 (...)`, from
+`minlang::COMPILER_STRING`).
+
+**Debug info.** With `-g` (on `build`, `run` and `emit llvm`), modules carry
+DWARF 4 debug info, so gdb and lldb can set breakpoints by function name or
+line, step through source, and print variables:
+
+```text
+$ minlang build -g examples/fib.pk && gdb -q ./fib
+(gdb) break add_assign_BigInt
+(gdb) run 12
+Breakpoint 1, add_assign_BigInt (self=0x4062a0, other=0x406350) at fib.pk:81
+81          let len = if (self.len > other.len) { self.len } else { other.len };
+(gdb) print *self
+$1 = {parts = 0x4062c0, len = 1, cap = 16}
+```
+
+- Every instruction has its source line and column, and each function its
+  name as written (`geo::math::add`, not its `_P` symbol, since debuggers
+  look functions up by the name in the debug info), its signature, and its
+  parameters and local variables.
+- Types are described as C would declare them: integers and floats by their
+  minlang names, `u8` as a character so `u8[?]` prints as a string, `T[?]`
+  as a pointer to `T`, `?*T` as `*T`. A plain enum is a C enum; an enum with
+  data, or a `reflect` one, is a struct of `_typeinfo` (if reflected), `tag`
+  (a C enum of the variants) and `payload`, a union of each variant's fields
+  (`_0`, `_1`… for a tuple variant's).
+- The compile unit says it's C11, so gdb's C expressions work on it:
+  `print self->parts[0]`, `print *p._typeinfo`.
+- There's one scope per function, so a variable a nested block shadows shows
+  in `info locals` as shadowed.
 
 **How values are represented:**
 

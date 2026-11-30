@@ -38,6 +38,11 @@ enum Command {
         #[arg(short = 'O', default_value_t = 0, value_parser = clap::value_parser!(u8).range(0..=3))]
         optimization: u8,
 
+        /// Include debug info, for gdb and lldb: line tables, functions,
+        /// and variables with their types
+        #[arg(short = 'g')]
+        debug: bool,
+
         /// Arguments passed to the program
         #[arg(last = true)]
         args: Vec<String>,
@@ -60,6 +65,11 @@ enum Command {
         /// Optimization level
         #[arg(short = 'O', default_value_t = 0, value_parser = clap::value_parser!(u8).range(0..=3))]
         optimization: u8,
+
+        /// Include debug info, for gdb and lldb: line tables, functions,
+        /// and variables with their types
+        #[arg(short = 'g')]
+        debug: bool,
     },
 
     /// Check a program for errors without compiling it
@@ -90,6 +100,11 @@ enum Command {
         /// Write to this file instead of standard output
         #[arg(short, long)]
         output: Option<PathBuf>,
+
+        /// With `llvm`, include debug info, for gdb and lldb: line tables, functions,
+        /// and variables with their types
+        #[arg(short = 'g')]
+        debug: bool,
     },
 }
 
@@ -128,10 +143,12 @@ struct Session {
     source: String,
     color: bool,
     time: bool,
+    /// Build with debug info.
+    debug: bool,
 }
 
 impl Session {
-    fn open(path: &Path, cli: &Cli) -> Result<Self, Failed> {
+    fn open(path: &Path, cli: &Cli, debug: bool) -> Result<Self, Failed> {
         let color = match cli.color {
             ColorChoice::Always => true,
             ColorChoice::Never => false,
@@ -148,6 +165,7 @@ impl Session {
                 source,
                 color,
                 time: cli.time,
+                debug,
             }),
             Err(error) => {
                 let renderer = Renderer::new("", color);
@@ -256,7 +274,10 @@ impl Session {
         ast: &Ast,
         program: &CheckedProgram,
     ) -> Result<codegen::ir::Module, Failed> {
-        codegen::lower(ast, program, Some(file)).map_err(|error| self.fail(&error.to_string()))
+        let mut module = codegen::lower(ast, program, Some(file))
+            .map_err(|error| self.fail(&error.to_string()))?;
+        module.debug = self.debug;
+        Ok(module)
     }
 
     /// The LLVM IR of this file alone.
@@ -289,10 +310,14 @@ impl Session {
                 let fail = |error: codegen::CodegenError| self.fail(&error.to_string());
                 modules.extend(codegen::standard_modules().map_err(fail)?);
                 for file in &checked.imported.files {
-                    let module =
+                    let mut module =
                         codegen::lower_module(&file.ast, &file.program, file.module.clone())
                             .map_err(fail)?;
+                    module.source = Some(file.name());
                     modules.push(module);
+                }
+                for module in &mut modules {
+                    module.debug = self.debug;
                 }
             }
             Ok(modules)
@@ -395,8 +420,9 @@ fn main() -> ExitCode {
         Command::Run {
             file,
             optimization,
+            debug,
             args,
-        } => Session::open(file, &cli)
+        } => Session::open(file, &cli, *debug)
             .and_then(|session| run(&session, file, *optimization, args))
             .map(ExitCode::from),
         Command::Build {
@@ -404,7 +430,8 @@ fn main() -> ExitCode {
             object,
             output,
             optimization,
-        } => Session::open(file, &cli).and_then(|session| {
+            debug,
+        } => Session::open(file, &cli, *debug).and_then(|session| {
             let output = output.clone().unwrap_or_else(|| {
                 let mut stem = file.file_stem().unwrap_or_default().to_owned();
                 if *object {
@@ -415,7 +442,7 @@ fn main() -> ExitCode {
             session.build(&output, *optimization, *object)?;
             Ok(ExitCode::SUCCESS)
         }),
-        Command::Check { file } => Session::open(file, &cli).and_then(|session| {
+        Command::Check { file } => Session::open(file, &cli, false).and_then(|session| {
             session.check()?;
             Ok(ExitCode::SUCCESS)
         }),
@@ -423,7 +450,8 @@ fn main() -> ExitCode {
             stage,
             file,
             output,
-        } => Session::open(file, &cli).and_then(|session| {
+            debug,
+        } => Session::open(file, &cli, *debug).and_then(|session| {
             let text = match stage {
                 Stage::Tokens => {
                     let tokens = session.tokens()?;

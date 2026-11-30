@@ -5,6 +5,7 @@
 //! it as `.ll`, which [`driver`] compiles with clang. An inkwell backend can
 //! be added behind the `inkwell` feature without changing the lowering.
 
+mod debug;
 pub mod driver;
 pub mod ir;
 pub mod layout;
@@ -12,6 +13,8 @@ mod lower;
 pub mod mangle;
 pub mod text;
 
+#[cfg(feature = "inkwell")]
+mod dwarf;
 #[cfg(feature = "inkwell")]
 pub mod inkwell;
 
@@ -28,7 +31,11 @@ pub fn standard_modules() -> Result<Vec<ir::Module>, CodegenError> {
         .files
         .iter()
         .filter(|file| crate::modules::Prelude::defines_code(file))
-        .map(|file| lower_module(&file.ast, &file.program, file.module.clone()))
+        .map(|file| {
+            let mut module = lower_module(&file.ast, &file.program, file.module.clone())?;
+            module.source = Some(file.name());
+            Ok(module)
+        })
         .collect()
 }
 
