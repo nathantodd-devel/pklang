@@ -15,4 +15,4 @@ command = "pklsp"
 
 [[grammar]]
 name = "pklang"
-source = { git = "https://github.com/nathantodd-devel/minlang", rev = "main", subpath = "editors/tree-sitter-pklang" }
+source = { git = "https://github.com/nathantodd-devel/pklang", rev = "main", subpath = "editors/tree-sitter-pklang" }

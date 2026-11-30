@@ -7,7 +7,7 @@
   "license": "UNLICENSED",
   "repository": {
     "type": "git",
-    "url": "https://github.com/nathantodd-devel/minlang"
+    "url": "https://github.com/nathantodd-devel/pklang"
   },
   "engines": {
     "vscode": "^1.85.0"

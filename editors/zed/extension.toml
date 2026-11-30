@@ -4,7 +4,7 @@ description = "pklang support: syntax highlighting, and the pklang language serv
 version = "0.1.0"
 schema_version = 1
 authors = ["pklang contributors"]
-repository = "https://github.com/nathantodd-devel/minlang"
+repository = "https://github.com/nathantodd-devel/pklang"
 
 [language_servers.pklang]
 name = "pklang"
@@ -14,6 +14,6 @@ languages = ["pklang"]
 # commit, so `rev` must name a commit that contains it. For a local checkout,
 # set `repository` to `file:///path/to/pklang`.
 [grammars.pklang]
-repository = "https://github.com/nathantodd-devel/minlang"
+repository = "https://github.com/nathantodd-devel/pklang"
 rev = "main"
 path = "editors/tree-sitter-pklang"
