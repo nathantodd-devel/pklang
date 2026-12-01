@@ -1,0 +1,496 @@
+//! HTTP and HTTPS requests, through libcurl. It's an optional library: programs that use it are built with `--use http`.
+//! @Link curl libcurl.so.4
+
+namespace std::http {
+    /// What came back from a request. Free it with `std::http::release`.
+    pub struct Response {
+        /// The HTTP status, like 200, or 0 if there was no response.
+        status: s32,
+        /// The body, with a zero after it. Empty if there wasn't one.
+        body: u8[?],
+        /// How many bytes `body` holds, without the zero.
+        length: usize,
+        /// The header lines as sent, without those of any redirects.
+        headers: u8[?],
+        /// Why the request failed, or NULL if it got a response (which may
+        /// still have a status like 404).
+        error: ?u8[?],
+        body_memory: ?*void,
+        headers_memory: ?*void,
+    }
+
+    /// A request to be sent with `std::http::send`, from `std::http::request`.
+    pub struct Request {
+        method: u8[?],
+        url: u8[?],
+        /// What to send, if anything; see `std::http::set_body`.
+        body: ?u8[?],
+        length: usize,
+        /// How long the whole request may take, or 0 for no limit.
+        timeout_ms: s64,
+        /// How many redirects to follow, or 0 not to.
+        redirects: s64,
+        /// Called with each part of the body as it arrives, instead of
+        /// keeping it for `Response.body`; returning false stops the request.
+        on_data: ?fn(u8[?], usize, ?*void) -> bool,
+        /// Passed on to `on_data`.
+        context: ?*void,
+        header_list: ?*void,
+        /// Why it can't be sent, if it can't.
+        problem: ?u8[?],
+    }
+
+    /// Fetches a URL.
+    /// @arg {url} an `http://` or `https://` URL
+    /// @returns the response
+    pub fn get(url: u8[?]) -> Response {
+        simple("GET", url, NULL, "")
+    }
+
+    /// Fetches only the headers of a URL.
+    /// @arg {url} an `http://` or `https://` URL
+    /// @returns the response, without a body
+    pub fn head(url: u8[?]) -> Response {
+        simple("HEAD", url, NULL, "")
+    }
+
+    /// Posts text to a URL.
+    /// @arg {url} an `http://` or `https://` URL
+    /// @arg {body} the text
+    /// @arg {content_type} what the text is, like "application/json"
+    /// @returns the response
+    pub fn post(url: u8[?], body: u8[?], content_type: u8[?]) -> Response {
+        simple("POST", url, body, content_type)
+    }
+
+    /// Puts text at a URL.
+    /// @arg {url} an `http://` or `https://` URL
+    /// @arg {body} the text
+    /// @arg {content_type} what the text is, like "application/json"
+    /// @returns the response
+    pub fn put(url: u8[?], body: u8[?], content_type: u8[?]) -> Response {
+        simple("PUT", url, body, content_type)
+    }
+
+    /// Patches what's at a URL.
+    /// @arg {url} an `http://` or `https://` URL
+    /// @arg {body} the text
+    /// @arg {content_type} what the text is, like "application/json"
+    /// @returns the response
+    pub fn patch(url: u8[?], body: u8[?], content_type: u8[?]) -> Response {
+        simple("PATCH", url, body, content_type)
+    }
+
+    /// Deletes what's at a URL.
+    /// @arg {url} an `http://` or `https://` URL
+    /// @returns the response
+    pub fn delete(url: u8[?]) -> Response {
+        simple("DELETE", url, NULL, "")
+    }
+
+    /// Starts a request, to add headers or a body to. The strings it's given
+    /// must last until it's sent.
+    /// @arg {method} the method, like "GET"
+    /// @arg {url} an `http://` or `https://` URL
+    /// @returns the request, which takes at most 30 seconds and follows up to
+    /// 10 redirects unless its fields are changed
+    pub fn request(method: u8[?], url: u8[?]) -> Request {
+        let new = Request {
+            method: method,
+            url: url,
+            body: NULL,
+            length: 0,
+            timeout_ms: 30000,
+            redirects: 10,
+            on_data: NULL,
+            context: NULL,
+            header_list: NULL,
+            problem: NULL,
+        };
+        if (!is_token(method)) {
+            new.problem = "The method is not valid";
+        }
+        new
+    }
+
+    /// Adds a header to a request. A name or value that isn't valid, like one
+    /// with a line break, makes sending it fail.
+    /// @arg {request} the request
+    /// @arg {name} the header's name
+    /// @arg {value} the header's value
+    /// @returns whether it was added
+    pub fn add_header(request: *Request, name: u8[?], value: u8[?]) -> bool {
+        // A line break would let a value add headers of its own
+        if (!is_token(name) || std::str::strpbrk(value, "\r\n") != NULL) {
+            request.problem = "A header is not valid";
+            return false;
+        }
+        let size = std::str::strlen(name) + std::str::strlen(value) + 3;
+        let line: ?u8[?] = std::mem::malloc(size);
+        if (line == NULL) {
+            request.problem = "Out of memory";
+            return false;
+        }
+        // curl's way to write a header without a value
+        let format: u8[?] = "%s: %s";
+        if (value[0] == 0) {
+            format = "%s;%s";
+        }
+        std::io::snprintf(line, size, format, name, value);
+        let ok = append(request, line);
+        std::mem::free(line);
+        ok
+    }
+
+    /// Gives a request a body.
+    /// @arg {request} the request
+    /// @arg {body} the bytes, which must last until it's sent
+    /// @arg {length} how many there are
+    /// @arg {content_type} what they are, like "application/json"
+    /// @returns whether it was added
+    pub fn set_body(request: *Request, body: u8[?], length: usize, content_type: u8[?]) -> bool {
+        request.body = body;
+        request.length = length;
+        add_header(request, "Content-Type", content_type)
+    }
+
+    /// Sends a request, and frees its headers, so it can be sent only once.
+    /// @arg {request} the request
+    /// @returns the response
+    pub fn send(request: *Request) -> Response {
+        let response = Response {
+            status: 0,
+            body: "",
+            length: 0,
+            headers: "",
+            error: request.problem,
+            body_memory: NULL,
+            headers_memory: NULL,
+        };
+        if (request.problem == NULL) {
+            let curl = curl_easy_init();
+            if (curl == NULL) {
+                response.error = "Could not start libcurl";
+            } else {
+                perform(curl, request, &response);
+                curl_easy_cleanup(curl);
+            }
+        }
+        curl_slist_free_all(request.header_list);
+        request.header_list = NULL;
+        request.problem = "The request was already sent";
+        response
+    }
+
+    /// Frees a response's body and headers.
+    /// @arg {response} the response
+    pub fn release(response: *Response) {
+        std::mem::free(response.body_memory);
+        std::mem::free(response.headers_memory);
+        response.body_memory = NULL;
+        response.headers_memory = NULL;
+        response.body = "";
+        response.headers = "";
+        response.length = 0;
+    }
+
+    /// Copies the value of a response's header, as `snprintf` does: at most
+    /// `size` bytes including the terminating zero, cut short if it doesn't
+    /// fit.
+    /// @arg {response} the response
+    /// @arg {name} the header's name, in any case
+    /// @arg {buffer} where to write the value
+    /// @arg {size} how many bytes `buffer` holds
+    /// @returns the length of the whole value, or -1 if there's no such header
+    pub fn header(response: *Response, name: u8[?], buffer: u8[?], size: usize) -> s64 {
+        let line = response.headers;
+        let length = std::str::strlen(name);
+        while (line[0] != 0) {
+            let end = std::str::strcspn(line, "\r\n");
+            if (end > length && line[length] == ':' && same(line, name, length)) {
+                let start = length + 1;
+                while (start < end && is_blank(line[start])) {
+                    start++;
+                }
+                while (end > start && is_blank(line[end - 1])) {
+                    end -= 1;
+                }
+                let count = end - start;
+                if (size > 0) {
+                    let copied = if (count < size) { count } else { size - 1 };
+                    std::mem::memcpy(buffer, line + start, copied);
+                    buffer[copied] = 0;
+                }
+                return count as s64;
+            }
+            line = line + end;
+            line = line + std::str::strspn(line, "\r\n");
+        }
+        if (size > 0) {
+            buffer[0] = 0;
+        }
+        -1
+    }
+
+    /// Escapes text to put in a URL, so "a b&c" becomes "a%20b%26c".
+    /// @arg {text} the text
+    /// @returns newly allocated text, to be freed with `std::mem::free`, or
+    /// NULL on error
+    pub fn escape(text: u8[?]) -> ?u8[?] {
+        let digits: u8[?] = "0123456789ABCDEF";
+        let escaped: ?u8[?] = std::mem::malloc(std::str::strlen(text) * 3 + 1);
+        if (escaped == NULL) {
+            return NULL;
+        }
+        let at: usize = 0;
+        for (let i: usize = 0; text[i] != 0; i++) {
+            let c = text[i];
+            if (is_alphanumeric(c) || c == '-' || c == '.' || c == '_' || c == '~') {
+                escaped[at] = c;
+                at += 1;
+            } else {
+                escaped[at] = '%';
+                escaped[at + 1] = digits[c / 16];
+                escaped[at + 2] = digits[c % 16];
+                at += 3;
+            }
+        }
+        escaped[at] = 0;
+        escaped
+    }
+
+    // ---------------------------------------------------------------------
+    // Sending
+    // ---------------------------------------------------------------------
+
+    extern "C" fn curl_easy_init() -> ?*void;
+    extern "C" fn curl_easy_setopt(curl: *void, option: s32, ...) -> s32;
+    extern "C" fn curl_easy_perform(curl: *void) -> s32;
+    extern "C" fn curl_easy_getinfo(curl: *void, info: s32, ...) -> s32;
+    extern "C" fn curl_easy_cleanup(curl: *void);
+    extern "C" fn curl_easy_strerror(code: s32) -> u8[?];
+    extern "C" fn curl_slist_append(list: ?*void, text: u8[?]) -> ?*void;
+    extern "C" fn curl_slist_free_all(list: ?*void);
+
+    // From curl.h
+    const OPT_WRITEDATA: s32 = 10001;
+    const OPT_URL: s32 = 10002;
+    const OPT_POSTFIELDS: s32 = 10015;
+    const OPT_USERAGENT: s32 = 10018;
+    const OPT_HTTPHEADER: s32 = 10023;
+    const OPT_HEADERDATA: s32 = 10029;
+    const OPT_CUSTOMREQUEST: s32 = 10036;
+    const OPT_ACCEPT_ENCODING: s32 = 10102;
+    const OPT_NOBODY: s32 = 44;
+    const OPT_POST: s32 = 47;
+    const OPT_FOLLOWLOCATION: s32 = 52;
+    const OPT_MAXREDIRS: s32 = 68;
+    const OPT_NOSIGNAL: s32 = 99;
+    const OPT_TIMEOUT_MS: s32 = 155;
+    const OPT_PROTOCOLS: s32 = 181;
+    const OPT_REDIR_PROTOCOLS: s32 = 182;
+    const OPT_WRITEFUNCTION: s32 = 20011;
+    const OPT_HEADERFUNCTION: s32 = 20079;
+    const OPT_POSTFIELDSIZE_LARGE: s32 = 30120;
+    const INFO_RESPONSE_CODE: s32 = 2097154;
+    /// `CURLPROTO_HTTP | CURLPROTO_HTTPS`
+    const HTTP_ONLY: s64 = 3;
+
+    /// Bytes as they arrive, with a zero after them.
+    struct Buffer {
+        data: ?u8[?],
+        length: usize,
+        capacity: usize,
+    }
+
+    /// What libcurl's callbacks are handed.
+    struct Transfer {
+        request: *Request,
+        body: Buffer,
+        headers: Buffer,
+        /// `on_data` asked to stop.
+        stopped: bool,
+    }
+
+    fn simple(method: u8[?], url: u8[?], body: ?u8[?], content_type: u8[?]) -> Response {
+        let new = request(method, url);
+        if (body != NULL) {
+            set_body(&new, body, std::str::strlen(body), content_type);
+        }
+        send(&new)
+    }
+
+    fn append(request: *Request, line: u8[?]) -> bool {
+        let list = curl_slist_append(request.header_list, line);
+        if (list == NULL) {
+            request.problem = "Out of memory";
+            return false;
+        }
+        request.header_list = list;
+        true
+    }
+
+    fn perform(curl: *void, request: *Request, response: *Response) {
+        let transfer = Transfer {
+            request: request,
+            body: Buffer { data: NULL, length: 0, capacity: 0 },
+            headers: Buffer { data: NULL, length: 0, capacity: 0 },
+            stopped: false,
+        };
+        let yes: s64 = 1;
+        curl_easy_setopt(curl, OPT_URL, request.url);
+        curl_easy_setopt(curl, OPT_NOSIGNAL, yes);
+        curl_easy_setopt(curl, OPT_USERAGENT, "pklang-http");
+        // Whatever encodings libcurl can decode
+        curl_easy_setopt(curl, OPT_ACCEPT_ENCODING, "");
+        curl_easy_setopt(curl, OPT_TIMEOUT_MS, request.timeout_ms);
+        // libcurl can also read files and speak other protocols, which a URL
+        // or a redirect mustn't be able to ask for
+        let failed = curl_easy_setopt(curl, OPT_PROTOCOLS, HTTP_ONLY);
+        if (failed == 0) {
+            failed = curl_easy_setopt(curl, OPT_REDIR_PROTOCOLS, HTTP_ONLY);
+        }
+        if (failed != 0) {
+            response.error = curl_easy_strerror(failed);
+            return;
+        }
+        if (request.redirects > 0) {
+            curl_easy_setopt(curl, OPT_FOLLOWLOCATION, yes);
+            curl_easy_setopt(curl, OPT_MAXREDIRS, request.redirects);
+        }
+
+        let posts = std::str::strcmp(request.method, "POST") == 0;
+        let body = request.body;
+        if (body != NULL || posts) {
+            let length = request.length as s64;
+            curl_easy_setopt(curl, OPT_POST, yes);
+            curl_easy_setopt(curl, OPT_POSTFIELDSIZE_LARGE, length);
+            if (body != NULL) {
+                curl_easy_setopt(curl, OPT_POSTFIELDS, body);
+            } else {
+                curl_easy_setopt(curl, OPT_POSTFIELDS, "");
+            }
+            // Don't wait to be asked for the body
+            append(request, "Expect:");
+        }
+        if (std::str::strcmp(request.method, "HEAD") == 0) {
+            curl_easy_setopt(curl, OPT_NOBODY, yes);
+        } else if (!posts && (body != NULL || std::str::strcmp(request.method, "GET") != 0)) {
+            curl_easy_setopt(curl, OPT_CUSTOMREQUEST, request.method);
+        }
+        if (request.problem != NULL) {
+            response.error = request.problem;
+            return;
+        }
+        curl_easy_setopt(curl, OPT_HTTPHEADER, request.header_list);
+
+        curl_easy_setopt(curl, OPT_WRITEFUNCTION, on_body);
+        curl_easy_setopt(curl, OPT_WRITEDATA, &transfer);
+        curl_easy_setopt(curl, OPT_HEADERFUNCTION, on_header);
+        curl_easy_setopt(curl, OPT_HEADERDATA, &transfer);
+
+        let code = curl_easy_perform(curl);
+        let status: s64 = 0;
+        curl_easy_getinfo(curl, INFO_RESPONSE_CODE, &status);
+        response.status = status as s32;
+
+        let data = transfer.body.data;
+        if (data != NULL) {
+            response.body = data;
+            response.length = transfer.body.length;
+            response.body_memory = data;
+        }
+        let headers = transfer.headers.data;
+        if (headers != NULL) {
+            response.headers = headers;
+            response.headers_memory = headers;
+        }
+        if (transfer.stopped) {
+            response.error = "Stopped by on_data";
+        } else if (code != 0) {
+            response.error = curl_easy_strerror(code);
+        }
+    }
+
+    /// libcurl's `CURLOPT_WRITEFUNCTION`: returning anything but the number of
+    /// bytes it was given stops the request.
+    fn on_body(data: u8[?], size: usize, count: usize, context: *void) -> usize {
+        let transfer: *Transfer = context;
+        let length = size * count;
+        let on_data = transfer.request.on_data;
+        if (on_data != NULL) {
+            if (!on_data(data, length, transfer.request.context)) {
+                transfer.stopped = true;
+                // Not `length`, even if that's 0
+                return length + 1;
+            }
+            return length;
+        }
+        if (!push(&transfer.body, data, length)) {
+            return length + 1;
+        }
+        length
+    }
+
+    /// libcurl's `CURLOPT_HEADERFUNCTION`, called with each line.
+    fn on_header(data: u8[?], size: usize, count: usize, context: *void) -> usize {
+        let transfer: *Transfer = context;
+        let length = size * count;
+        // Another response, after a redirect
+        if (length >= 5 && std::mem::memcmp(data, "HTTP/", 5) == 0) {
+            transfer.headers.length = 0;
+        }
+        if (!push(&transfer.headers, data, length)) {
+            return length + 1;
+        }
+        length
+    }
+
+    /// Adds `count` bytes to a buffer, or fails if there's no memory for them.
+    fn push(buffer: *Buffer, bytes: u8[?], count: usize) -> bool {
+        let needed = buffer.length + count + 1;
+        let data = buffer.data;
+        if (data == NULL || needed > buffer.capacity) {
+            let capacity = if (needed > 2048) { needed * 2 } else { needed + 4096 };
+            let grown: ?u8[?] = std::mem::realloc(data, capacity);
+            if (grown == NULL) {
+                return false;
+            }
+            buffer.data = grown;
+            buffer.capacity = capacity;
+            data = grown;
+        }
+        std::mem::memcpy(data + buffer.length, bytes, count);
+        buffer.length += count;
+        data[buffer.length] = 0;
+        true
+    }
+
+    fn is_alphanumeric(c: u8) -> bool {
+        (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+    }
+
+    fn is_blank(c: u8) -> bool {
+        c == ' ' || c == '\t'
+    }
+
+    /// Whether `text` can be a method or a header's name.
+    fn is_token(text: u8[?]) -> bool {
+        for (let i: usize = 0; text[i] != 0; i++) {
+            if (!is_alphanumeric(text[i]) && std::str::strchr("!#$%&'*+-.^_`|~", text[i]) == NULL) {
+                return false;
+            }
+        }
+        text[0] != 0
+    }
+
+    /// Whether two texts start with the same `count` bytes, in any case.
+    fn same(a: u8[?], b: u8[?], count: usize) -> bool {
+        for (let i: usize = 0; i < count; i++) {
+            if (std::char::tolower(a[i]) != std::char::tolower(b[i])) {
+                return false;
+            }
+        }
+        true
+    }
+}

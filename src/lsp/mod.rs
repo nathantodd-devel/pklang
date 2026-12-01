@@ -100,6 +100,8 @@ fn file_name(uri: &Uri) -> String {
 /// Runs the server on standard input and output until the client shuts it
 /// down.
 pub fn run() -> Result<()> {
+    // An editor doesn't know which a program will be built with
+    let _ = crate::modules::use_libraries(&crate::modules::libraries());
     let (connection, io_threads) = Connection::stdio();
 
     let (id, params) = connection.initialize_start()?;

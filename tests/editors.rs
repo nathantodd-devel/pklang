@@ -218,6 +218,7 @@ fn tree_sitter_parses_every_valid_example() {
         .unwrap()
         .chain(std::fs::read_dir("tests/programs").unwrap())
         .chain(std::fs::read_dir("std").unwrap())
+        .chain(std::fs::read_dir("std/extra").unwrap())
         .map(|entry| entry.unwrap().path())
         .filter(|path| path.extension().is_some_and(|extension| extension == "pk"))
         // A catalog of deliberately invalid literals

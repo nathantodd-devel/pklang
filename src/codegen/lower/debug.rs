@@ -119,7 +119,9 @@ impl<'a> Lowerer<'a> {
                 element,
                 size: None,
             } => DebugType::Pointer(Box::new(self.debug_type(element))),
-            Type::Iterator(_) => DebugType::Pointer(Box::new(DebugType::Void)),
+            Type::Iterator(_) | Type::Function { .. } => {
+                DebugType::Pointer(Box::new(DebugType::Void))
+            }
             Type::Any | Type::Void | Type::Never | Type::Unknown => DebugType::Void,
         }
     }

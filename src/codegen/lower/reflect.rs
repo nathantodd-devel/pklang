@@ -154,6 +154,7 @@ impl Lowerer<'_> {
             Type::Array { size: Some(_), .. } => ("Array", "Void"),
             Type::Array { size: None, .. } => ("UnsizedArray", "Void"),
             Type::Iterator(_) => ("Iterator", "Void"),
+            Type::Function { .. } => ("Function", "Void"),
             Type::UntypedInt(_) | Type::UntypedFloat | Type::Never | Type::Unknown => {
                 ("Void", "Void")
             }

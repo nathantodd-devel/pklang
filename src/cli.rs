@@ -23,9 +23,32 @@ pub struct Options {
     /// When to color error messages
     #[arg(long, value_enum, default_value_t = ColorChoice::Auto)]
     pub color: ColorChoice,
+
+    /// Use an optional library, like `http` for `std::http`, and link what it
+    /// needs
+    #[arg(
+        id = "use",
+        long = "use",
+        value_name = "LIBRARY",
+        value_delimiter = ','
+    )]
+    pub libraries: Vec<String>,
 }
 
 impl Options {
+    /// Makes the standard library include the libraries of `--use`.
+    fn use_libraries(&self) -> Result<(), Failed> {
+        modules::use_libraries(&self.libraries).map_err(|unknown| {
+            let message = match modules::libraries().join(", ") {
+                none if none.is_empty() => {
+                    format!("there is no library `{unknown}`; no optional libraries are installed")
+                }
+                libraries => format!("there is no library `{unknown}`; there is: {libraries}"),
+            };
+            fail(self.color(), &message)
+        })
+    }
+
     /// Whether to color error messages.
     pub fn color(&self) -> bool {
         match self.color {
@@ -90,6 +113,7 @@ pub fn link(
     options: &Options,
 ) -> Result<(), Failed> {
     let color = options.color();
+    options.use_libraries()?;
     for object in objects {
         if let Err(error) = std::fs::File::open(object) {
             let file = object.display();
@@ -147,6 +171,7 @@ pub struct Session {
 impl Session {
     pub fn open(path: &Path, options: &Options, debug: bool) -> Result<Self, Failed> {
         let color = options.color();
+        options.use_libraries()?;
         let file = path.display().to_string();
 
         match std::fs::read_to_string(path) {
@@ -199,6 +224,14 @@ impl Session {
         Failed
     }
 
+    /// After an error in `source`, says if it's using an optional library
+    /// without `--use`.
+    fn suggest_library(&self, source: &str) {
+        if let Some(library) = modules::missing_library(source) {
+            eprintln!("help: `std::{library}` is an optional library; add `--use {library}`");
+        }
+    }
+
     pub fn fail(&self, message: &str) -> Failed {
         fail(self.color, message)
     }
@@ -230,6 +263,7 @@ impl Session {
         for file in prelude.files.iter().chain(&imported.files) {
             if !file.errors.is_empty() {
                 failed = Some(self.report_file(&file.name(), &file.source, &file.errors));
+                self.suggest_library(&file.source);
             }
         }
         if let Some(failed) = failed {
@@ -243,7 +277,11 @@ impl Session {
                     .with_imports(imports)
                     .check(&ast)
             })
-            .map_err(|errors| self.report(&errors))?;
+            .map_err(|errors| {
+                let failed = self.report(&errors);
+                self.suggest_library(&self.source);
+                failed
+            })?;
         Ok(Checked {
             ast,
             program,

@@ -173,7 +173,7 @@ pub enum CheckErrorKind {
     NotCallable(String),
     NotIndexable(String),
     NotIterable(String),
-    FunctionAsValue(String),
+    VariadicAsValue(String),
     CannotInfer(String),
     NoValue(String),
     MaybeUnassigned(String),
@@ -393,9 +393,9 @@ impl fmt::Display for CheckErrorKind {
                 f,
                 "Cannot loop over '{found}'; 'for' needs an iterator ('iter T')"
             ),
-            Self::FunctionAsValue(name) => write!(
+            Self::VariadicAsValue(name) => write!(
                 f,
-                "Function '{name}' cannot be used as a value; call it instead"
+                "Function '{name}' takes extra arguments ('...'), so it cannot be used as a value; call it instead"
             ),
             Self::CannotInfer(name) => write!(
                 f,

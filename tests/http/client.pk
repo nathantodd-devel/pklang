@@ -1,0 +1,107 @@
+import std::io::{printf, puts};
+import std::http::{Response, Request};
+
+struct Seen { bytes: usize, calls: s32, limit: s32 }
+
+fn watch(data: u8[?], length: usize, context: ?*void) -> bool {
+    if (context == NULL) { return false; }
+    let seen: *Seen = context;
+    seen.bytes += length;
+    seen.calls += 1;
+    seen.calls < seen.limit
+}
+
+fn show(name: u8[?], response: Response) {
+    let error = response.error;
+    printf("%s: %d", name, response.status);
+    if (error != NULL) { printf(" failed"); }
+    printf(" [%s] %zu\n", response.body, response.length);
+    std::http::release(&response);
+    std::http::release(&response);
+}
+
+fn at(base: u8[?], path: u8[?], buffer: u8[?]) -> u8[?] {
+    std::io::snprintf(buffer, 256, "%s%s", base, path);
+    buffer
+}
+
+fn main(argc: s32, argv: u8[?][?]) -> s32 {
+    let base = argv[1];
+    let url: u8[256]{0};
+    show("get", std::http::get(at(base, "/echo", url)));
+    show("head", std::http::head(at(base, "/echo", url)));
+    show("post", std::http::post(at(base, "/echo", url), "hi=1", "text/plain"));
+    show("put", std::http::put(at(base, "/echo", url), "{}", "application/json"));
+    show("patch", std::http::patch(at(base, "/echo", url), "p", "text/plain"));
+    show("delete", std::http::delete(at(base, "/echo", url)));
+    show("missing", std::http::get(at(base, "/missing", url)));
+    show("redirect", std::http::get(at(base, "/redirect", url)));
+    show("empty", std::http::get(at(base, "/empty", url)));
+    show("to file", std::http::get(at(base, "/tofile", url)));
+    show("file", std::http::get("file:///etc/hostname"));
+    show("bad", std::http::get("http://127.0.0.1:1/"));
+
+    let custom = std::http::request("POST", at(base, "/echo", url));
+    std::http::add_header(&custom, "X-Test", "yes");
+    std::http::add_header(&custom, "X-Empty", "");
+    std::http::set_body(&custom, "a\0b", 3, "application/octet-stream");
+    show("binary", std::http::send(&custom));
+    show("again", std::http::send(&custom));
+
+    let empty = std::http::request("POST", at(base, "/echo", url));
+    show("no body", std::http::send(&empty));
+
+    let inject = std::http::request("GET", at(base, "/echo", url));
+    printf("%d\n", std::http::add_header(&inject, "X-Test", "a\r\nX-Evil: 1") as s32);
+    show("inject", std::http::send(&inject));
+    let verb = std::http::request("GET / HTTP/1.1\r\nX: y", at(base, "/echo", url));
+    show("verb", std::http::send(&verb));
+
+    let stay = std::http::request("GET", at(base, "/redirect", url));
+    stay.redirects = 0;
+    let stayed = std::http::send(&stay);
+    let location: u8[8]{0};
+    let length = std::http::header(&stayed, "LOCATION", location, sizeof(location));
+    printf("%d %lld %s\n", stayed.status, length, location);
+    printf("%lld\n", std::http::header(&stayed, "Locat", location, sizeof(location)));
+    std::http::release(&stayed);
+
+    let after = std::http::get(at(base, "/redirect", url));
+    printf("%lld\n", std::http::header(&after, "Location", location, sizeof(location)));
+    std::http::release(&after);
+
+    // Big enough to arrive in parts, kept and then streamed
+    let big = std::http::get(at(base, "/big", url));
+    let sum: u64 = 0;
+    for (let i: usize = 0; i < big.length; i++) { sum += big.body[i]; }
+    printf("big %zu %llu\n", big.length, sum);
+    std::http::release(&big);
+
+    let seen = Seen { bytes: 0, calls: 0, limit: 100000 };
+    let stream = std::http::request("GET", at(base, "/big", url));
+    stream.on_data = watch;
+    stream.context = &seen;
+    let streamed = std::http::send(&stream);
+    printf("streamed %zu, kept %zu\n", seen.bytes, streamed.length);
+    std::http::release(&streamed);
+
+    let cut = Seen { bytes: 0, calls: 0, limit: 1 };
+    let stop = std::http::request("GET", at(base, "/big", url));
+    stop.on_data = watch;
+    stop.context = &cut;
+    let stopped = std::http::send(&stop);
+    let why = stopped.error;
+    if (why != NULL) { printf("%s after %d\n", why, cut.calls); }
+    std::http::release(&stopped);
+
+    let slow = std::http::request("GET", at(base, "/slow", url));
+    slow.timeout_ms = 200;
+    show("slow", std::http::send(&slow));
+
+    let escaped = std::http::escape("a b&c/~\"");
+    if (escaped != NULL) {
+        puts(escaped);
+        std::mem::free(escaped);
+    }
+    0
+}

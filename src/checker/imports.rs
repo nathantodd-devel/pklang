@@ -406,6 +406,13 @@ impl Checker {
             Type::Optional(inner) => Type::Optional(Box::new(self.import_type(from, inner))),
             Type::Reference(inner) => Type::Reference(Box::new(self.import_type(from, inner))),
             Type::Iterator(item) => Type::Iterator(Box::new(self.import_type(from, item))),
+            Type::Function { params, result } => Type::Function {
+                params: params
+                    .iter()
+                    .map(|param| self.import_type(from, param))
+                    .collect(),
+                result: Box::new(self.import_type(from, result)),
+            },
             Type::Array { element, size } => Type::Array {
                 element: Box::new(self.import_type(from, element)),
                 size: *size,

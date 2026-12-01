@@ -1,0 +1,129 @@
+import std::io::{printf, puts};
+import std::mem::{malloc, free};
+
+extern "C" fn qsort(base: *void, count: usize, size: usize,
+    compare: fn(*void, *void) -> s32);
+extern "C" fn bsearch(key: *void, base: *void, count: usize, size: usize,
+    compare: fn(*void, *void) -> s32) -> ?*void;
+extern "C" fn isdigit(c: s32) -> s32;
+extern "C" fn atexit(handler: fn()) -> s32;
+
+// What C hands back is a pointer to anything
+fn ascending(a: *void, b: *void) -> s32 {
+    let x: *s32 = a;
+    let y: *s32 = b;
+    *x - *y
+}
+
+fn descending(a: *void, b: *void) -> s32 { ascending(b, a) }
+
+fn add(a: s32, b: s32) -> s32 { a + b }
+fn mul(a: s32, b: s32) -> s32 { a * b }
+
+struct Op { name: u8[?], apply: fn(s32, s32) -> s32 }
+
+struct Pair { x: s64, y: s64, z: s64 }
+fn pair(n: s64) -> Pair { Pair { x: n, y: n * 2, z: n * 3 } }
+
+fn count_to(n: s32) -> iter s32 {
+    for (let i: s32 = 1; i <= n; i++) { yield i; }
+}
+
+namespace ops {
+    pub fn sub(a: s32, b: s32) -> s32 { a - b }
+}
+
+// Globals can hold them, set at compile time
+let current: fn(s32, s32) -> s32 = mul;
+let table: Op = Op { name: "sub", apply: ops::sub };
+let hook: ?fn(u8[?]) = NULL;
+
+fn fold(values: s32[?], count: usize, start: s32, f: fn(s32, s32) -> s32) -> s32 {
+    let total = start;
+    for (let i: usize = 0; i < count; i++) { total = f(total, values[i]); }
+    total
+}
+
+fn choose(multiply: bool) -> fn(s32, s32) -> s32 {
+    if (multiply) { return mul; }
+    add
+}
+
+fn shout(text: u8[?]) { printf("<%s>\n", text); }
+fn bye() { puts("bye"); }
+
+fn run(callback: ?fn(u8[?]), text: u8[?]) {
+    if (callback == NULL) {
+        puts("no callback");
+        return;
+    }
+    callback(text);
+}
+
+fn widen(a: s64, f: fn(s64) -> s64) -> s64 { f(a) }
+fn twice(a: s64) -> s64 { a * 2 }
+
+fn main() -> s32 {
+    let numbers: s32[5]{0};
+    numbers[0] = 3; numbers[1] = 1; numbers[2] = 5; numbers[3] = 2; numbers[4] = 4;
+    qsort(numbers, 5, sizeof(s32), ascending);
+    for (let i: usize = 0; i < 5; i++) { printf("%d ", numbers[i]); }
+    let key: s32 = 4;
+    let found = bsearch(&key, numbers, 5, sizeof(s32), ascending);
+    printf("%d\n", (found != NULL) as s32);
+    let order = descending;
+    qsort(numbers, 5, sizeof(s32), order);
+    for (let i: usize = 0; i < 5; i++) { printf("%d ", numbers[i]); }
+    puts("");
+
+    printf("%d %d\n", fold(numbers, 5, 0, add), fold(numbers, 5, 1, current));
+    printf("%d %d\n", choose(true)(6, 7), choose(false)(6, 7));
+    printf("%s %d\n", table.name, table.apply(9, 4));
+    current = add;
+    printf("%d %d\n", current(6, 7), (current == add) as s32);
+
+    let list: (fn(s32, s32) -> s32)[3]{add};
+    list[0] = add; list[1] = mul; list[2] = ops::sub;
+    for (let i: usize = 0; i < countof(list); i++) { printf("%d ", list[i](8, 2)); }
+    puts("");
+
+    let place = &current;
+    *place = mul;
+    printf("%d\n", (*place)(5, 5));
+
+    run(NULL, "x");
+    run(shout, "hello");
+    hook = shout;
+    run(hook, "hook");
+    let local = hook;
+    if (local != NULL && current != add) { local("local"); }
+
+    let make = pair;
+    let p = make(7);
+    printf("%lld %lld %lld\n", p.x, p.y, p.z);
+
+    let numbers_to = count_to;
+    for n in numbers_to(4) { printf("%d ", n); }
+    puts("");
+
+    // A C function is a value too, and arguments widen as in any call
+    let digit: fn(s32) -> s32 = isdigit;
+    printf("%d\n", (digit('7') != 0 && digit('x') == 0) as s32);
+    let small: s32 = 21;
+    let f = twice;
+    printf("%lld %lld\n", widen(small, twice), f(small));
+
+    let raw = add as *void;
+    let back = raw as fn(s32, s32) -> s32;
+    printf("%d %d\n", back(1, 2), (add as usize == raw as usize) as s32);
+
+    printf("%zu %s\n", sizeof(fn(s32)), typeinfo(fn(*u8, ?fn(s32)) -> s32[?]).name);
+    printf("%s\n", typeinfo((fn(s32) -> bool)[4]).name);
+
+    let buffer: u8[64]{0};
+
+    let symbol: s64 = std::reflection::demangle("_P1a1fFFihEvA2_FEb", buffer, 64);
+    printf("%lld %s\n", symbol, buffer);
+    atexit(bye);
+    0
+}

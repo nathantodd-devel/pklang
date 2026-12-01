@@ -32,6 +32,11 @@ fn walk_type<'a>(typeinfo: &'a TypeInfo, visit: &mut impl FnMut(Node<'a>)) {
         | TypeInfo::OptionalType { inner }
         | TypeInfo::ReferenceType { referent: inner }
         | TypeInfo::IteratorType { item: inner } => walk_type(inner, visit),
+        TypeInfo::FunctionType { params, result } => {
+            for inner in params.iter().chain(result.as_deref()) {
+                walk_type(inner, visit);
+            }
+        }
         TypeInfo::ArrayType {
             element,
             initializer,

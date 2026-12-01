@@ -76,6 +76,7 @@ pkcc -O2 -o hi examples/hello.pk     # optimized (-O0 to -O3), named hi
 pkcc -c examples/hello.pk            # just an object file: ./hello.o
 pkcc -g examples/fib.pk              # with debug info, for gdb or lldb
 pkld -o hello hello.o                # link object files, with the standard library
+pkrun --use http examples/http.pk -- https://example.com   # with an optional library
 pklint examples/hello.pk             # report errors without compiling
 pkfilt _P3geo6originF                # geo::origin(); with no symbols, filters stdin
 pkemit llvm examples/hello.pk        # print the LLVM IR
@@ -299,6 +300,42 @@ clause must be a `let`, and its variable is visible in the body only. It's
 meant for containers with their own length and accessor functions, without
 needing a generator.
 
+### Function pointers
+
+`fn(A, B) -> R` is the type of a pointer to a function, and `fn(A)` of one that
+returns nothing. A function's name, used without calling it, is one. They can
+be stored, passed, returned, compared and called like functions:
+
+```rust
+extern "C" fn qsort(base: *void, count: usize, size: usize,
+    compare: fn(*void, *void) -> s32);
+
+fn ascending(a: *void, b: *void) -> s32 {
+    let x: *s32 = a;
+    let y: *s32 = b;
+    *x - *y
+}
+
+struct Op { name: u8[?], apply: fn(s32, s32) -> s32 }
+
+qsort(numbers, countof(numbers), sizeof(s32), ascending);
+let op = Op { name: "add", apply: add };
+printf("%d\n", op.apply(1, 2));
+```
+
+- Like `iter`, the result is the whole type to the right of `->`. An array of
+  them is written `(fn(s32) -> s32)[4]`.
+- An `fn` always points at a function. `?fn(s32)` may be `NULL`, and must be
+  checked before it's called, like any [optional](#optional-pointers).
+- The types must match exactly: an `fn(s32) -> s32` isn't an
+  `fn(s64) -> s64`. `as` converts between them, and to and from `*void` and
+  `usize`, without checking.
+- Functions can't use the variables of the function around them, so pass a
+  `*void` along for context, as in C. Functions that take `...` can't be
+  values.
+- C can call one if it could declare it: the parameters and result must be
+  [types C has](#c-structs), and the result can't be `bool`.
+
 ### C structs
 
 `extern "C" struct` declares a struct that C code shares, and guarantees it's
@@ -411,7 +448,7 @@ the descriptions, as `extern "C"` structs so C code can read them too:
 | Type | Holds |
 |---|---|
 | `TypeInfo` | `kind`, `name` ("`*geo::Point`"), `size`, `alignment`, `reflected`, `builtin`, and depending on `kind`: `structure`, `enumeration`, or `element` and `length` |
-| `TypeKind` | `Void` `Bool` `Int` `Float` `Struct` `Enum` `Pointer` `Reference` `Optional` `Array` `UnsizedArray` `Iterator` |
+| `TypeKind` | `Void` `Bool` `Int` `Float` `Struct` `Enum` `Pointer` `Reference` `Optional` `Array` `UnsizedArray` `Iterator` `Function` |
 | `BuiltinType` | `U8` … `U64` `Usize` `S8` … `S64` `F32` `F64` `Bool` `Void` |
 | `StructInfo` | `name`, `field_count` and `fields`, without `_typeinfo` |
 | `FieldInfo` | `name`, `type` (a `*TypeInfo`) and `offset` in bytes |
@@ -637,8 +674,68 @@ optional, a `?*void` or `?u8[?]`, which must be checked before it converts:
 `let memory = malloc(32); if (memory == NULL) { return 1; } let numbers: s32[?] = memory;`.
 `NULL` is the null pointer, as is a literal `0` passed as a `?*void`:
 `time(NULL)`, `time(0)`, `strtok(NULL, ",")`. The extra arguments of
-a variadic function are promoted as in C. Functions that take function
-pointers (`qsort`) or a `va_list` can't be declared yet.
+a variadic function are promoted as in C. A function pointer is an
+[`fn(A) -> R`](#function-pointers), or `?fn(A) -> R` if it may be NULL.
+Functions that take a `va_list` can't be declared yet.
+
+### Optional libraries
+
+Libraries that need more than the C library are left out unless a program is
+built with `--use` and their name. They're the files in
+[`std/extra`](std/extra); there's one so far:
+
+| Library | Namespace | What's in it | Needs |
+|---|---|---|---|
+| `http` | `std::http` | HTTP and HTTPS requests | libcurl |
+
+```rust
+import std::io::printf;
+
+fn main() -> s32 {
+    let response = std::http::get("https://example.com");
+    let error = response.error;
+    if (error != NULL) {
+        printf("%s\n", error);
+        return 1;
+    }
+    printf("%d: %s\n", response.status, response.body);
+    std::http::release(&response);
+    0
+}
+```
+
+```bash
+pkrun --use http fetch.pk
+pkcc --use http -c fetch.pk && pkld --use http fetch.o -o fetch
+```
+
+`get`, `head`, `post`, `put`, `patch` and `delete` send a request in one call.
+For headers, binary bodies, timeouts or redirects, build one with `request`,
+`add_header` and `set_body`, set its fields, and `send` it. With an `on_data`
+function it streams the body instead of keeping it:
+
+```rust
+fn save(data: u8[?], length: usize, context: ?*void) -> bool {
+    std::io::fwrite(data, 1, length, std::io::stdout) == length
+}
+
+let request = std::http::request("GET", url);
+std::http::add_header(&request, "Accept", "application/json");
+request.timeout_ms = 5000;
+request.on_data = save;
+let response = std::http::send(&request);
+```
+
+Only `http://` and `https://` URLs are fetched, certificates are checked, and
+headers with line breaks are refused. A status like 404 isn't an error: check
+`response.status`.
+
+`--use` is an option of every tool that reads or links programs, and can be
+repeated. Without it the library is neither visible nor linked. The language
+server sees them all. A library names the C library it needs in a comment at
+its top, `//! @Link curl libcurl.so.4`: what `-l` takes, and the file to link
+on Linux if only that's installed. Optional libraries see the rest of the
+standard library, but not each other.
 
 **Where it's found**, like a rustup toolchain's library: `$PKLANG_STD` if
 set, else `lib/pklang/std` beside the `bin` directory holding the tools (so
@@ -715,6 +812,7 @@ $1 = {parts = 0x4062c0, len = 1, cap = 16}
 | `enum` with data | `{ tag, payload }`, the payload sized for the largest variant |
 | `reflect` struct or enum | the same with a `ptr` to its `TypeInfo` first: `{ ptr, x, y }`, `{ ptr, tag }`, `{ ptr, tag, payload }` |
 | `TypeInfo` of a type | a `linkonce_odr` constant `@_PT<type>`, defined by every module using it and merged by the linker |
+| `fn(A) -> R` | `ptr` |
 | `iter T` | a coroutine handle (`ptr`) |
 
 **Generators** are LLVM coroutines. Calling one allocates its frame with
@@ -752,7 +850,8 @@ A path is its segments, each its length and then its text, ending at the
 first character that isn't a digit. Types are one letter each where they
 can be: `h` `t` `j` `y` `m` are `u8` `u16` `u32` `u64` `usize`, `a` `s` `i`
 `x` are `s8`…`s64`, `f` `d` `b` `v` `z` are `f32` `f64` `bool` `void` `any`.
-`P` is `*T`, `R` `&T`, `O` `?T`, `U` `T[?]`, `A4_` `T[4]` and `I` `iter T`, so
+`P` is `*T`, `R` `&T`, `O` `?T`, `U` `T[?]`, `A4_` `T[4]`, `I` `iter T` and
+`F<params>E<result>` `fn(...) -> R`, so
 unlike C++'s names, `?*T`, `T[?]` and `*T` stay apart. A struct or enum from
 the symbol's own module is `L<segments>E`, without the module, one from
 elsewhere is `N<module><segments>E`, and `S_`, `S0_`, `S1_`… repeat ones

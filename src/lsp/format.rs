@@ -243,7 +243,9 @@ fn passed(ty: &Type, program: &CheckedProgram) -> Option<Passed> {
         {
             Passed::Bytes
         }
-        Type::Array { .. } | Type::Pointer(_) | Type::Reference(_) => Passed::Pointer,
+        Type::Array { .. } | Type::Pointer(_) | Type::Reference(_) | Type::Function { .. } => {
+            Passed::Pointer
+        }
         // `%s` with a `?u8[?]` is a string that may be NULL
         Type::Optional(inner) => return passed(inner, program),
         _ => return None,

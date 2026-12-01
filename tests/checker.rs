@@ -227,6 +227,60 @@ fn type_errors() {
 }
 
 #[test]
+fn function_pointers() {
+    let check_main = |body: &str| {
+        check(&format!(
+            "fn add(a: s32) -> s32 {{ a }} fn show(a: u8) {{}} fn main() {{ {body} }}"
+        ))
+        .into_iter()
+        .map(|error| error.splitn(4, ':').nth(3).unwrap().trim().to_owned())
+        .collect::<Vec<_>>()
+    };
+    let none: [&str; 0] = [];
+    assert_eq!(
+        check_main(
+            "let a: fn(s32) -> s32 = add; a(1); let b: ?fn(s32) -> s32 = NULL; b = a; if (b != NULL) { b(2); } let c = show; c(1); let d = a as *void; let e = d as fn(u8); e(1);"
+        ),
+        none
+    );
+    assert_eq!(
+        check_main("let a: fn(s32) -> s64 = add;"),
+        ["Expected 'fn(s32) -> s64', found 'fn(s32) -> s32'"]
+    );
+    assert_eq!(
+        check_main("let a = add; a(); a(true);"),
+        [
+            "'a' takes 1 argument, but 0 were given",
+            "Expected 's32', found 'bool'"
+        ]
+    );
+    assert_eq!(
+        check_main("let a: ?fn(u8) = show; a = NULL; a(1);"),
+        ["Cannot call '?fn(u8)', which may be NULL; check it with '!= NULL' first"]
+    );
+    assert_eq!(
+        check_main("let a: (fn(u8))[2] = add;"),
+        ["Expected '(fn(u8))[2]', found 'fn(s32) -> s32'"]
+    );
+    assert_eq!(
+        check_main("let a = &add;"),
+        ["Cannot apply '&' to 'fn(s32) -> s32'"]
+    );
+    assert_eq!(
+        check_main("let a = std::io::printf;"),
+        [
+            "Function 'std::io::printf' takes extra arguments ('...'), so it cannot be used as a value; call it instead"
+        ]
+    );
+    assert_eq!(
+        check("extern \"C\" fn f(g: fn() -> bool);"),
+        [
+            "stdin:1:1: Parameter 'g' of 'f' can't be 'fn() -> bool' in C: C reads more of a function's result than a 'bool' sets; return an 's32'"
+        ]
+    );
+}
+
+#[test]
 fn types_are_not_values() {
     assert_eq!(check_body("let a = u8;"), ["'u8' is a type, not a value"]);
     assert_eq!(
@@ -283,10 +337,6 @@ fn calling_non_functions() {
     assert_eq!(
         check_body("p(1, 2);"),
         ["Cannot call a value of type 's32'"]
-    );
-    assert_eq!(
-        check_body("f;"),
-        ["Function 'f' cannot be used as a value; call it instead"]
     );
 }
 

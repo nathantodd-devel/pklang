@@ -196,6 +196,13 @@ fn type_sexpr(typeinfo: &TypeInfo) -> String {
         TypeInfo::OptionalType { inner } => format!("?{}", type_sexpr(inner)),
         TypeInfo::ReferenceType { referent } => format!("&{}", type_sexpr(referent)),
         TypeInfo::IteratorType { item } => format!("iter {}", type_sexpr(item)),
+        TypeInfo::FunctionType { params, result } => {
+            let params: Vec<_> = params.iter().map(type_sexpr).collect();
+            let result = result.as_deref().map_or(String::new(), |result| {
+                format!(" -> {}", type_sexpr(result))
+            });
+            format!("fn({}){result}", params.join(", "))
+        }
         TypeInfo::ArrayType { initializer, .. } => {
             // Render dimensions outermost first, as they are written
             let mut dimensions = String::new();

@@ -1528,6 +1528,16 @@ impl Parser {
                 item: Box::new(self.parse_type(false)?),
             });
         }
+        if self.eat_keyword(Keyword::Fn) {
+            self.expect(Punctuation::LParen)?;
+            let params = self.parse_list(Punctuation::RParen, |parser| parser.parse_type(false))?;
+            let result = if self.eat(Punctuation::Point) {
+                Some(Box::new(self.parse_type(false)?))
+            } else {
+                None
+            };
+            return Ok(TypeInfo::FunctionType { params, result });
+        }
         if self.eat(Punctuation::Question) {
             return Ok(TypeInfo::OptionalType {
                 inner: Box::new(self.parse_type(false)?),

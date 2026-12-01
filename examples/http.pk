@@ -1,0 +1,27 @@
+// Build with `--use http`:
+//   pkrun --use http examples/http.pk -- https://example.com
+import std::io::{printf, fprintf, fwrite, stderr, stdout};
+
+fn main(argc: s32, argv: u8[?][?]) -> s32 {
+    if (argc < 2) {
+        fprintf(stderr, "usage: http URL [BODY]\n");
+        return 2;
+    }
+    let response = if (argc > 2) {
+        std::http::post(argv[1], argv[2], "text/plain")
+    } else {
+        std::http::get(argv[1])
+    };
+    let error = response.error;
+    if (error != NULL) {
+        fprintf(stderr, "error: %s\n", error);
+        return 1;
+    }
+
+    let type: u8[128]{0};
+    std::http::header(&response, "Content-Type", type, sizeof(type));
+    printf("%d %s, %zu bytes\n", response.status, type, response.length);
+    fwrite(response.body, 1, response.length, stdout);
+    std::http::release(&response);
+    0
+}

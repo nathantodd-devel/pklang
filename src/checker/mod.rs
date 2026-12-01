@@ -315,7 +315,7 @@ fn assume_non_null(flow: &mut Flow, variables: &[usize]) {
 fn is_non_null(ty: &Type) -> bool {
     matches!(
         ty,
-        Type::Pointer(_) | Type::Reference(_) | Type::Array { .. }
+        Type::Pointer(_) | Type::Reference(_) | Type::Function { .. } | Type::Array { .. }
     )
 }
 
@@ -370,9 +370,9 @@ struct Context {
 #[derive(Clone)]
 pub struct Checker {
     filename: Option<String>,
-    /// Whether the file sees the standard library's namespaces. Its own files
-    /// don't.
-    use_prelude: bool,
+    /// What the file sees in place of the whole standard library: for its
+    /// own files, the part they can use.
+    prelude: Option<Vec<Rc<Interface>>>,
     /// The files this one may import.
     imports: Imports,
     /// Imported file modules, usable as `name::member`.
@@ -413,7 +413,7 @@ impl Checker {
 
         Self {
             filename: filename.map(str::to_owned),
-            use_prelude: true,
+            prelude: None,
             imports: Imports::new(),
             modules: HashMap::new(),
             imported: HashMap::new(),
@@ -437,9 +437,10 @@ impl Checker {
         self
     }
 
-    /// Leaves out the standard library, for checking its own files.
-    pub fn without_prelude(mut self) -> Self {
-        self.use_prelude = false;
+    /// Uses `prelude` instead of the standard library, for checking its own
+    /// files.
+    pub fn with_prelude(mut self, prelude: Vec<Rc<Interface>>) -> Self {
+        self.prelude = Some(prelude);
         self
     }
 
@@ -457,16 +458,18 @@ impl Checker {
     pub fn check_partial(&mut self, ast: &Ast) -> (CheckedProgram, Vec<CheckError>) {
         let filename = self.filename.take();
         let imports = std::mem::take(&mut self.imports);
-        let use_prelude = self.use_prelude;
+        let prelude = self.prelude.take();
         *self = Self::new(filename.as_deref()).with_imports(imports);
-        self.use_prelude = use_prelude;
+        self.prelude = prelude;
 
         self.scopes.push(HashMap::new());
-        if use_prelude {
-            let start = crate::parser::Position { line: 0, col: 0 };
-            for interface in &crate::modules::prelude().interfaces {
-                self.merge_namespaces(interface, Location { start, end: start });
-            }
+        let interfaces = match &self.prelude {
+            Some(prelude) => prelude.clone(),
+            None => crate::modules::prelude().interfaces.clone(),
+        };
+        let start = crate::parser::Position { line: 0, col: 0 };
+        for interface in &interfaces {
+            self.merge_namespaces(interface, Location { start, end: start });
         }
         self.declare_items(ast);
         self.check_items(ast);
@@ -1312,6 +1315,19 @@ impl Checker {
                 }
             }
             Type::Iterator(_) => Some("C has no iterators".to_owned()),
+            // What C calls it with and gets back
+            Type::Function { params, result } => {
+                if **result == Type::Bool {
+                    return Some(
+                        "C reads more of a function's result than a 'bool' sets; return an 's32'"
+                            .to_owned(),
+                    );
+                }
+                params
+                    .iter()
+                    .chain([&**result])
+                    .find_map(|ty| self.c_problem(ty, false))
+            }
             _ => None,
         }
     }
@@ -1352,6 +1368,16 @@ impl Checker {
             TypeInfo::IteratorType { item } => {
                 Type::Iterator(Box::new(self.resolve_type_inner(item, position)))
             }
+            TypeInfo::FunctionType { params, result } => Type::Function {
+                params: params
+                    .iter()
+                    .map(|param| self.resolve_type(param, position))
+                    .collect(),
+                result: Box::new(match result {
+                    Some(result) => self.resolve_type(result, position),
+                    None => Type::Void,
+                }),
+            },
             TypeInfo::ArrayType {
                 element,
                 size,
@@ -1416,6 +1442,14 @@ impl CheckedProgram {
             Type::Optional(inner) => format!("?{}", self.type_name(inner)),
             Type::Reference(referent) => format!("&{}", self.type_name(referent)),
             Type::Iterator(item) => format!("iter {}", self.type_name(item)),
+            Type::Function { params, result } => {
+                let params: Vec<_> = params.iter().map(|ty| self.type_name(ty)).collect();
+                let params = params.join(", ");
+                match **result {
+                    Type::Void => format!("fn({params})"),
+                    _ => format!("fn({params}) -> {}", self.type_name(result)),
+                }
+            }
             Type::Array { .. } => {
                 // Dimensions are written outermost first: `u8[4][8]`
                 let mut dimensions = String::new();
@@ -1433,7 +1467,7 @@ impl CheckedProgram {
                 }
                 // `(?*u8)[4]` is an array of optional pointers
                 match element {
-                    Type::Optional(_) | Type::Iterator(_) => {
+                    Type::Optional(_) | Type::Iterator(_) | Type::Function { .. } => {
                         format!("({}){dimensions}", self.type_name(element))
                     }
                     _ => format!("{}{dimensions}", self.type_name(element)),
@@ -1471,6 +1505,12 @@ impl Checker {
             // `0` is C's null pointer, as in `time(0)`
             (Type::UntypedInt(Some(value)), to) if to.is_optional_void_pointer() => {
                 *value == 0.into()
+            }
+            // `NULL`, which is a `?*void`
+            (Type::Optional(from), Type::Optional(to))
+                if from.is_void_pointer() && matches!(**to, Type::Function { .. }) =>
+            {
+                true
             }
             (Type::Optional(from), Type::Optional(to)) => self.assignable(from, to),
             (_, Type::Optional(to)) => self.assignable(found, to),
@@ -1646,6 +1686,22 @@ impl Checker {
             (Type::Bool, Type::Int(_)) => true,
             (Type::Enum(id), Type::Int(_)) => !self.program.enums[*id].has_data(),
             (Type::Pointer(_) | Type::Reference(_), Type::Pointer(_) | Type::Optional(_)) => true,
+            // Functions aren't data, so only `*void` stands for either
+            (Type::Function { .. }, Type::Function { .. }) => true,
+            (Type::Function { .. }, to) => {
+                to.is_void_pointer()
+                    || to.is_optional_void_pointer()
+                    || matches!(to, Type::Int(int) if int.pointer_sized)
+                    || to
+                        .non_null()
+                        .is_some_and(|to| matches!(to, Type::Function { .. }))
+            }
+            (from, Type::Function { .. }) => {
+                from.is_void_pointer() || matches!(from, Type::Int(int) if int.pointer_sized)
+            }
+            (from, Type::Optional(to)) if matches!(**to, Type::Function { .. }) => {
+                from.is_void_pointer() || matches!(from, Type::Int(int) if int.pointer_sized)
+            }
             (Type::Pointer(_), Type::Int(int))
             | (Type::Int(int), Type::Pointer(_) | Type::Optional(_)) => int.pointer_sized,
             _ => false,
@@ -2283,7 +2339,12 @@ impl Checker {
             }
             ExpressionKind::UnaryExpression { operator, operand } => {
                 let ty = self.check_expression(operand);
-                self.unary_result(*operator, ty, position)
+                let function_name =
+                    matches!(
+                        self.program.resolutions.get(&operand.id),
+                        Some(Resolution::Function(_))
+                    ) && matches!(operand.kind, ExpressionKind::IdentifierExpression { .. });
+                self.unary_result(*operator, ty, function_name, position)
             }
             ExpressionKind::CallExpression { callee, args } => {
                 self.check_call(callee, args, position)
@@ -2754,9 +2815,21 @@ impl Checker {
                     .insert(id, Resolution::Variable(variable.id));
                 self.read_variable(name, &variable, position)
             }
-            Some(Resolved::Symbol(Symbol::Function(_))) => {
-                self.error(CheckErrorKind::FunctionAsValue(name.to_owned()), position);
-                Type::Unknown
+            Some(Resolved::Symbol(Symbol::Function(function_id))) => {
+                let function = &self.program.functions[function_id];
+                // Types don't say that a function takes more arguments
+                if function.variadic {
+                    self.error(CheckErrorKind::VariadicAsValue(name.to_owned()), position);
+                    return Type::Unknown;
+                }
+                let ty = Type::Function {
+                    params: function.params.clone(),
+                    result: Box::new(function.return_type.clone().unwrap_or(Type::Void)),
+                };
+                self.program
+                    .resolutions
+                    .insert(id, Resolution::Function(function_id));
+                ty
             }
             Some(Resolved::Symbol(Symbol::Struct(_) | Symbol::Enum(_) | Symbol::Primitive(_))) => {
                 self.error(CheckErrorKind::NotAValue(name.to_owned()), position);
@@ -2896,7 +2969,10 @@ impl Checker {
                 } else {
                     // Enums with data would need their fields compared too
                     let comparable = match left {
-                        Type::Bool | Type::Pointer(_) | Type::Reference(_) => true,
+                        Type::Bool
+                        | Type::Pointer(_)
+                        | Type::Reference(_)
+                        | Type::Function { .. } => true,
                         Type::Enum(enum_id) => !self.program.enums[*enum_id].has_data(),
                         _ => false,
                     };
@@ -2976,6 +3052,7 @@ impl Checker {
         let mut inner = typeinfo;
         let name = loop {
             match inner {
+                TypeInfo::FunctionType { .. } => return true,
                 TypeInfo::NamedType { name } => break name,
                 TypeInfo::PointerType { pointee: next }
                 | TypeInfo::OptionalType { inner: next }
@@ -2999,7 +3076,15 @@ impl Checker {
         )
     }
 
-    fn unary_result(&mut self, operator: UnaryOperator, operand: Type, position: Location) -> Type {
+    /// `function_name` is whether the operand is a function's name, rather
+    /// than something holding a function pointer.
+    fn unary_result(
+        &mut self,
+        operator: UnaryOperator,
+        operand: Type,
+        function_name: bool,
+        position: Location,
+    ) -> Type {
         let result = match (operator, operand.clone()) {
             (_, Type::Unknown) => Some(Type::Unknown),
             (UnaryOperator::Neg, Type::UntypedInt(value)) => {
@@ -3019,6 +3104,8 @@ impl Checker {
                 self.maybe_null_use("dereference", &operand, position);
                 Some(Type::Unknown)
             }
+            // A function's name is already its address
+            (UnaryOperator::AddressOf, Type::Function { .. }) if function_name => None,
             (UnaryOperator::AddressOf, ty) => Some(Type::Reference(Box::new(ty.concrete()))),
             _ => None,
         };
@@ -3084,19 +3171,16 @@ impl Checker {
                         self.error(CheckErrorKind::NotAValue(name.clone()), callee.position);
                         (None, false, Type::Unknown)
                     }
-                    Some(Resolved::Symbol(Symbol::Variable(variable))) => {
-                        let ty = self.read_variable(name, &variable, callee.position);
-                        self.not_callable(&ty, callee.position);
-                        (None, false, Type::Unknown)
+                    Some(Resolved::Symbol(Symbol::Variable(_))) => {
+                        self.check_function_pointer(callee, name)
                     }
                     None => (None, false, Type::Unknown),
                 }
             }
-            _ => {
-                let ty = self.check_expression(callee);
-                self.not_callable(&ty, callee.position);
-                (None, false, Type::Unknown)
+            ExpressionKind::MemberExpression { member, .. } => {
+                self.check_function_pointer(callee, member)
             }
+            _ => self.check_function_pointer(callee, "function pointer"),
         };
 
         let Some((name, params)) = params else {
@@ -3153,8 +3237,29 @@ impl Checker {
             | Type::Reference(_)
             | Type::Array { .. }
             | Type::Unknown => true,
+            Type::Function { .. } => self.c_problem(ty, false).is_none(),
             Type::Enum(enum_id) => !self.program.enums[*enum_id].has_data(),
             Type::Struct(_) | Type::Iterator(_) | Type::Any | Type::Void | Type::Never => false,
+        }
+    }
+
+    /// What calling the value of `callee` takes and returns, as `check_call`
+    /// wants it: it must be a function pointer.
+    fn check_function_pointer(
+        &mut self,
+        callee: &Expression,
+        name: &str,
+    ) -> (Option<(String, Vec<Type>)>, bool, Type) {
+        match self.check_expression(callee) {
+            Type::Function { params, result } => (Some((name.to_owned(), params)), false, *result),
+            ty @ Type::Optional(_) if matches!(ty.non_null(), Some(Type::Function { .. })) => {
+                self.maybe_null_use("call", &ty, callee.position);
+                (None, false, Type::Unknown)
+            }
+            ty => {
+                self.not_callable(&ty, callee.position);
+                (None, false, Type::Unknown)
+            }
         }
     }
 
@@ -3627,7 +3732,7 @@ fn local_namespaces(items: &[&Expression], path: &mut Vec<String>, found: &mut H
 fn pointer_comparison(left: &Type, right: &Type) -> Option<Type> {
     let checked = |ty: &Type| ty.non_null().unwrap_or_else(|| ty.clone());
     let (left, right) = (&checked(left), &checked(right));
-    let pointer = |ty: &Type| matches!(ty, Type::Pointer(_) | Type::Array { size: None, .. });
+    let pointer = |ty: &Type| ty.can_be_optional();
     if !pointer(left) || !pointer(right) {
         return None;
     }

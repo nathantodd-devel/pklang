@@ -87,6 +87,12 @@ pub enum Type {
     Optional(Box<Type>),
     Reference(Box<Type>),
     Iterator(Box<Type>),
+    /// `fn(A, B) -> R`: a pointer to a function. `result` is `Void` if it
+    /// returns nothing.
+    Function {
+        params: Vec<Type>,
+        result: Box<Type>,
+    },
     Array {
         element: Box<Type>,
         size: Option<u64>,
@@ -137,10 +143,13 @@ impl Type {
         }
     }
 
-    /// Whether `?` can be put in front of this type: it's a pointer or an
+    /// Whether `?` can be put in front of this type: it's a pointer, a function or an
     /// array of unknown size, which C passes as a pointer.
     pub fn can_be_optional(&self) -> bool {
-        matches!(self, Self::Pointer(_) | Self::Array { size: None, .. })
+        matches!(
+            self,
+            Self::Pointer(_) | Self::Function { .. } | Self::Array { size: None, .. }
+        )
     }
 
     pub fn is_numeric(&self) -> bool {

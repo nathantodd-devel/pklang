@@ -245,7 +245,7 @@ namespace std::reflection {
         }
         // `(?*u8)[4]` is an array of optional pointers
         let c = peek(reader);
-        let parenthesized = c == 'O' || c == 'I';
+        let parenthesized = c == 'O' || c == 'I' || c == 'F';
         if (parenthesized) {
             put(output, '(');
         }
@@ -265,6 +265,27 @@ namespace std::reflection {
             put(output, ']');
         }
         true
+    }
+
+    /// A function pointer after its `F`: its parameters, `E`, then its result.
+    fn function(reader: *Reader, output: *Output) -> bool {
+        put_text(output, "fn(");
+        let first = true;
+        while (!eat(reader, 'E')) {
+            if (!first) {
+                put_text(output, ", ");
+            }
+            first = false;
+            if (!ty(reader, output)) {
+                return false;
+            }
+        }
+        put(output, ')');
+        if (eat(reader, 'v')) {
+            return true;
+        }
+        put_text(output, " -> ");
+        ty(reader, output)
     }
 
     fn ty(reader: *Reader, output: *Output) -> bool {
@@ -305,6 +326,7 @@ namespace std::reflection {
                 put_text(output, "iter ");
                 return ty(reader, output);
             }
+            case 'F' { return function(reader, output); }
             case 'L' { return named(reader, output, true, true); }
             case 'N' { return named(reader, output, false, true); }
             case 'S' { return repeat(reader, output); }

@@ -121,6 +121,15 @@ impl<'a> TypeWriter<'a> {
             Type::Reference(inner) => format!("R{}", self.code(inner)),
             Type::Optional(inner) => format!("O{}", self.code(inner)),
             Type::Iterator(item) => format!("I{}", self.code(item)),
+            Type::Function { params, result } => {
+                let mut text = String::from("F");
+                for param in params {
+                    text.push_str(&self.code(param));
+                }
+                text.push('E');
+                text.push_str(&self.code(result));
+                text
+            }
             Type::Array {
                 element,
                 size: None,
@@ -229,6 +238,8 @@ enum Demangled {
     Reference(Box<Demangled>),
     Optional(Box<Demangled>),
     Iterator(Box<Demangled>),
+    /// `fn(A, B) -> R`, or `fn(A, B)` if it returns `void`.
+    Function(Vec<Demangled>, Box<Demangled>),
     /// `T[N]`, or `T[?]` without a size.
     Array(Box<Demangled>, Option<u64>),
 }
@@ -244,6 +255,14 @@ impl Demangled {
             // These take the whole type to their right
             Self::Optional(inner) => format!("?{}", inner.source()),
             Self::Iterator(inner) => format!("iter {}", inner.source()),
+            Self::Function(params, result) => {
+                let params: Vec<_> = params.iter().map(Self::source).collect();
+                let params = params.join(", ");
+                match result.source().as_str() {
+                    "void" => format!("fn({params})"),
+                    result => format!("fn({params}) -> {result}"),
+                }
+            }
             Self::Array(..) => {
                 let mut dimensions = String::new();
                 let mut element = self;
@@ -255,7 +274,7 @@ impl Demangled {
                     element = inner;
                 }
                 match element {
-                    Self::Optional(_) | Self::Iterator(_) => {
+                    Self::Optional(_) | Self::Iterator(_) | Self::Function(..) => {
                         format!("({}){dimensions}", element.source())
                     }
                     _ => format!("{}{dimensions}", element.source()),
@@ -358,6 +377,13 @@ impl Reader<'_> {
             b'R' => Some(Demangled::Reference(Box::new(self.ty()?))),
             b'O' => Some(Demangled::Optional(Box::new(self.ty()?))),
             b'I' => Some(Demangled::Iterator(Box::new(self.ty()?))),
+            b'F' => {
+                let mut params = Vec::new();
+                while !self.eat(b'E') {
+                    params.push(self.ty()?);
+                }
+                Some(Demangled::Function(params, Box::new(self.ty()?)))
+            }
             b'U' => Some(Demangled::Array(Box::new(self.ty()?), None)),
             b'A' => {
                 let size = self.number()?;

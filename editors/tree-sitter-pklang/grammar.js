@@ -196,6 +196,7 @@ module.exports = grammar({
         $.optional_type,
         $.reference_type,
         $.iterator_type,
+        $.function_type,
         $.array_type,
         $.parenthesized_type,
       ),
@@ -221,6 +222,12 @@ module.exports = grammar({
     reference_type: ($) => prec.right(seq(choice('&', '&&'), $._type)),
 
     iterator_type: ($) => prec.right(seq('iter', $._type)),
+
+    // `fn(A, B) -> R`: a pointer to a function
+    function_type: ($) =>
+      prec.right(
+        seq('fn', '(', commaSep($._type), ')', optional(seq('->', field('return_type', $._type)))),
+      ),
 
     array_type: ($) =>
       prec.left(seq(field('element', $._type), '[', field('size', choice($.integer_literal, '?')), ']')),

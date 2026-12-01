@@ -7,9 +7,11 @@
 //!
 //! The standard library is also files: every `.pk` file in the `std`
 //! directory shipped with the compiler. They're loaded once, and every file
-//! sees the `pub` items in their namespaces, like `std::io::printf`.
+//! sees the `pub` items in their namespaces, like `std::io::printf`. Those in
+//! `std/extra` are optional libraries, loaded only if they're asked for (see
+//! [`use_libraries`]).
 
-use std::cell::OnceCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -94,6 +96,35 @@ pub struct Prelude {
     /// What each of its files exports, for every file to merge into its
     /// namespaces.
     pub interfaces: Vec<Rc<Interface>>,
+    /// The C libraries that the optional libraries in use need.
+    pub links: Vec<Link>,
+}
+
+/// A C library to link, from a library's `//! @Link curl libcurl.so.4`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Link {
+    /// As `-l` names it.
+    pub name: String,
+    /// The file to link on Linux if only the library itself is installed,
+    /// without its development files.
+    pub file: Option<String>,
+}
+
+impl Link {
+    /// The libraries named by the `@Link` tags in a file's `//!` comments.
+    fn read(source: &str) -> Vec<Self> {
+        source
+            .lines()
+            .filter_map(|line| line.strip_prefix("//!")?.trim().strip_prefix("@Link "))
+            .filter_map(|link| {
+                let mut words = link.split_whitespace().map(str::to_owned);
+                Some(Self {
+                    name: words.next()?,
+                    file: words.next(),
+                })
+            })
+            .collect()
+    }
 }
 
 impl Prelude {
@@ -136,7 +167,64 @@ pub fn std_directory() -> Option<PathBuf> {
 }
 
 thread_local! {
+    /// The optional libraries in use.
+    static LIBRARIES: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
     static PRELUDE: OnceCell<Rc<Prelude>> = const { OnceCell::new() };
+}
+
+/// The optional libraries there are: the files in the standard library's
+/// `extra` directory, like `http`.
+pub fn libraries() -> Vec<String> {
+    let Some(directory) = std_directory() else {
+        return Vec::new();
+    };
+    pk_files(&directory.join("extra"))
+        .iter()
+        .filter_map(|path| Some(path.file_stem()?.to_str()?.to_owned()))
+        .collect()
+}
+
+/// Makes the standard library include the optional libraries `names`, for
+/// `--use`. It must be called before the library is first used. Fails with the
+/// first name that isn't one of [`libraries`].
+pub fn use_libraries(names: &[String]) -> Result<(), String> {
+    let available = libraries();
+    if let Some(unknown) = names.iter().find(|name| !available.contains(name)) {
+        return Err(unknown.clone());
+    }
+    let names = available
+        .into_iter()
+        .filter(|library| names.contains(library))
+        .collect();
+    LIBRARIES.set(names);
+    Ok(())
+}
+
+/// The first optional library that's named in `source` without being in use.
+pub fn missing_library(source: &str) -> Option<String> {
+    let used = LIBRARIES.with_borrow(Clone::clone);
+    libraries().into_iter().find(|library| {
+        let path = format!("std::{library}");
+        !used.contains(library)
+            && source.match_indices(&path).any(|(start, _)| {
+                let next = source[start + path.len()..].chars().next();
+                next.is_none_or(|c| !c.is_ascii_alphanumeric() && c != '_')
+            })
+    })
+}
+
+/// The `.pk` files in `directory`, in order.
+fn pk_files(directory: &Path) -> Vec<PathBuf> {
+    let mut paths: Vec<PathBuf> = std::fs::read_dir(directory)
+        .map(|entries| {
+            entries
+                .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+                .filter(|path| path.extension().is_some_and(|extension| extension == "pk"))
+                .collect()
+        })
+        .unwrap_or_default();
+    paths.sort();
+    paths
 }
 
 /// The standard library, loaded on first use.
@@ -148,28 +236,30 @@ fn load_prelude() -> Prelude {
     let Some(directory) = std_directory() else {
         return Prelude::default();
     };
-    let mut paths: Vec<PathBuf> = std::fs::read_dir(&directory)
-        .map(|entries| {
-            entries
-                .filter_map(|entry| entry.ok().map(|entry| entry.path()))
-                .filter(|path| path.extension().is_some_and(|extension| extension == "pk"))
-                .collect()
-        })
-        .unwrap_or_default();
-    paths.sort();
-
     let mut loader = Loader {
         standard: true,
         ..Loader::default()
     };
-    let interfaces = paths
+    let mut interfaces: Vec<_> = pk_files(&directory)
         .iter()
         .filter_map(|path| loader.load(path).ok())
         .collect();
+
+    // Optional libraries see the rest, but not each other
+    let mut links = Vec::new();
+    loader.prelude.clone_from(&interfaces);
+    for library in LIBRARIES.with_borrow(Clone::clone) {
+        let path = directory.join("extra").join(library + ".pk");
+        if let Ok(interface) = loader.load(&path) {
+            interfaces.push(interface);
+            links.extend(loader.files.last().map(|file| Link::read(&file.source)));
+        }
+    }
     Prelude {
         directory: Some(directory),
         files: loader.files,
         interfaces,
+        links: links.concat(),
     }
 }
 
@@ -178,6 +268,9 @@ struct Loader {
     /// Whether it's loading the standard library, which is checked without
     /// itself as a prelude.
     standard: bool,
+    /// The part of the standard library that the files of it being loaded can
+    /// use.
+    prelude: Vec<Rc<Interface>>,
     files: Vec<SourceFile>,
     /// What each file loaded so far exports, by its canonical path.
     loaded: HashMap<PathBuf, Rc<Interface>>,
@@ -266,7 +359,7 @@ impl Loader {
         let imports = self.imports_of(path, &file.ast);
         let mut checker = Checker::new(Some(&name)).with_imports(imports);
         if self.standard {
-            checker = checker.without_prelude();
+            checker = checker.with_prelude(self.prelude.clone());
         }
         let (program, errors) = checker.check_partial(&file.ast);
         file.program = program;

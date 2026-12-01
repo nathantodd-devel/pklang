@@ -19,6 +19,12 @@ pub enum TypeInfo {
     /// `iter T`: what a generator returns. It takes the whole type to its
     /// right, so `iter u8[4]` yields arrays.
     IteratorType { item: Box<TypeInfo> },
+    /// `fn(A, B) -> R`: a pointer to a function. Like `iter`, its result is
+    /// the whole type to the right of `->`.
+    FunctionType {
+        params: Vec<TypeInfo>,
+        result: Option<Box<TypeInfo>>,
+    },
     /// `T[N]`, `T[?]`, optionally followed by an initializer: `u8[0x40]{0}`
     ArrayType {
         element: Box<TypeInfo>,
@@ -36,6 +42,14 @@ impl fmt::Display for TypeInfo {
             Self::OptionalType { inner } => write!(f, "?{inner}"),
             Self::ReferenceType { referent } => write!(f, "&{referent}"),
             Self::IteratorType { item } => write!(f, "iter {item}"),
+            Self::FunctionType { params, result } => {
+                let params: Vec<_> = params.iter().map(Self::to_string).collect();
+                write!(f, "fn({})", params.join(", "))?;
+                match result {
+                    Some(result) => write!(f, " -> {result}"),
+                    None => Ok(()),
+                }
+            }
             Self::ArrayType { .. } => {
                 // Dimensions are written outermost first: `u8[4][8]`
                 let mut dimensions = String::new();
@@ -54,7 +68,9 @@ impl fmt::Display for TypeInfo {
                 }
                 // `(?*u8)[4]` is an array of optional pointers
                 match element {
-                    Self::OptionalType { .. } | Self::IteratorType { .. } => {
+                    Self::OptionalType { .. }
+                    | Self::IteratorType { .. }
+                    | Self::FunctionType { .. } => {
                         write!(f, "({element}){dimensions}")
                     }
                     _ => write!(f, "{element}{dimensions}"),

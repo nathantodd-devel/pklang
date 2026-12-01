@@ -25,6 +25,8 @@ namespace std::reflection {
         UnsizedArray,
         /// `iter T`: `element` is `T`.
         Iterator,
+        /// `fn(A) -> R`, a pointer to a function.
+        Function,
     }
 
     /// The built-in types, for the `builtin` of a `Void`, `Bool`, `Int` or

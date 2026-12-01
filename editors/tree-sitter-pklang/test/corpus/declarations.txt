@@ -329,3 +329,28 @@ fn show(value: *any) { typeinfo(Point); }
       (expression_statement
         (typeinfo_expression
           (type_identifier))))))
+
+================================================================================
+Function pointers
+================================================================================
+
+fn f(a: fn(s32, *u8) -> bool, b: ?fn()) {}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_item
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (function_type
+          (primitive_type)
+          (pointer_type
+            (primitive_type))
+          (primitive_type)))
+      (parameter
+        (identifier)
+        (optional_type
+          (function_type))))
+    (block)))

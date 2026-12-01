@@ -10,6 +10,7 @@ use std::process::Command;
 
 use super::CodegenError;
 use super::ir::Module;
+use crate::modules::Link;
 
 /// Compiles `modules` and links them into an executable at `output`. Their
 /// names must differ.
@@ -30,7 +31,45 @@ pub fn link_objects(
     output: &Path,
     optimization: u8,
 ) -> Result<(), CodegenError> {
-    link(objects, modules, options, output, optimization)
+    let mut options = options.to_vec();
+    for link in &crate::modules::prelude().links {
+        options.push(link_option(link));
+    }
+    link(objects, modules, &options, output, optimization)
+}
+
+/// How to tell the C compiler to link `library`. Distributions put the
+/// `libcurl.so` that `-lcurl` looks for in a development package, but
+/// linking only takes the library itself.
+fn link_option(library: &Link) -> String {
+    if cfg!(target_os = "linux")
+        && let Some(file) = &library.file
+    {
+        // Prints the name back if it isn't found
+        let installed = |name: &str| {
+            Command::new(linker())
+                .arg(format!("-print-file-name={name}"))
+                .output()
+                .is_ok_and(|output| output.stdout.contains(&b'/'))
+        };
+        let name = &library.name;
+        if !installed(&format!("lib{name}.so"))
+            && !installed(&format!("lib{name}.a"))
+            && installed(file)
+        {
+            return format!("-l:{file}");
+        }
+    }
+    format!("-l{}", library.name)
+}
+
+/// The C compiler that links executables.
+fn linker() -> String {
+    if cfg!(feature = "inkwell") {
+        std::env::var("CC").unwrap_or_else(|_| "cc".to_owned())
+    } else {
+        "clang".to_owned()
+    }
 }
 
 /// Compiles one module to an object file at `output`, for linking later.
@@ -104,7 +143,7 @@ fn link(
         compile(module, &path, optimization)?;
         compiled.push(path);
     }
-    let linker = std::env::var("CC").unwrap_or_else(|_| "cc".to_owned());
+    let linker = linker();
     let mut command = Command::new(&linker);
     command
         .args(objects)

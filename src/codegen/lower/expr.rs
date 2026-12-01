@@ -177,6 +177,7 @@ impl<'a> Lowerer<'a> {
                     Some(&Resolution::Variant { enum_id, index }) => {
                         Some(self.variant_value(enum_id, index, None))
                     }
+                    Some(&Resolution::Function(id)) => Some(Typed::ptr(self.function_value(id))),
                     _ => {
                         let ptr = self.place(e);
                         let ty = self.natural(e, None);
@@ -835,10 +836,10 @@ impl<'a> Lowerer<'a> {
                 let from = IntType::new(true, bits as u8);
                 self.resize_int(value, from, int_bits(*to))
             }
-            (Type::Pointer(_) | Type::Optional(_), Type::Int(_)) => {
+            (Type::Pointer(_) | Type::Optional(_) | Type::Function { .. }, Type::Int(_)) => {
                 self.cast(CastOp::PtrToInt, value, to_ir)
             }
-            (Type::Int(_), Type::Pointer(_) | Type::Optional(_)) => {
+            (Type::Int(_), Type::Pointer(_) | Type::Optional(_) | Type::Function { .. }) => {
                 self.cast(CastOp::IntToPtr, value, to_ir)
             }
             _ => self.convert(value, from, to),
@@ -993,17 +994,6 @@ impl<'a> Lowerer<'a> {
                     Some(ty) => self.ir_type(ty),
                     None => IrType::Void,
                 };
-                let name = self.function_names[id].clone();
-                // Imported and `extern` functions are defined elsewhere
-                if function.module.is_some() || function.c_name.is_some() {
-                    self.declare(
-                        &name,
-                        return_type.clone(),
-                        ir_params.clone(),
-                        function.variadic,
-                    );
-                }
-
                 let params = function.params.clone();
                 let mut lowered = Vec::new();
                 for (index, arg) in args.iter().enumerate() {
@@ -1013,7 +1003,8 @@ impl<'a> Lowerer<'a> {
                     });
                 }
                 let variadic = function.variadic.then_some(ir_params);
-                self.call(return_type, Value::Global(name), lowered, variadic)
+                let callee = self.function_value(id);
+                self.call(return_type, callee, lowered, variadic)
             }
             Some(Resolution::Variant { enum_id, index }) => {
                 let crate::checker::VariantShape::Tuple(types) =
@@ -1032,8 +1023,36 @@ impl<'a> Lowerer<'a> {
                 let payload = self.aggregate(payloads[index].clone()?, fields);
                 Some(self.variant_value(enum_id, index, Some(payload)))
             }
-            _ => None,
+            _ => {
+                let Type::Function { params, result } = self.natural(callee, None) else {
+                    return None;
+                };
+                let pointer = self.expr(callee, None)?;
+                let args = args
+                    .iter()
+                    .zip(&params)
+                    .map(|(arg, ty)| self.expr_as(arg, ty))
+                    .collect();
+                let return_type = self.ir_type(&result);
+                self.call(return_type, pointer.value, args, None)
+            }
         }
+    }
+
+    /// The address of function `id`, declaring it if it's defined elsewhere:
+    /// imported and `extern` functions are.
+    fn function_value(&mut self, id: usize) -> Value {
+        let function = &self.program.functions[id];
+        let name = self.function_names[id].clone();
+        if function.module.is_some() || function.c_name.is_some() {
+            let params = function.params.iter().map(|ty| self.ir_type(ty)).collect();
+            let return_type = match &function.return_type {
+                Some(ty) => self.ir_type(ty),
+                None => IrType::Void,
+            };
+            self.declare(&name, return_type, params, function.variadic);
+        }
+        Value::Global(name)
     }
 
     /// An extra argument to a variadic C function, promoted as C does:
@@ -1074,7 +1093,7 @@ impl<'a> Lowerer<'a> {
     // -------------------------------------------------------------------------
 
     /// `e` as a constant of type `ty`, if it is one: literals, negated
-    /// literals, strings, field-less variants, and struct literals of
+    /// literals, strings, functions, field-less variants, and struct literals of
     /// constants.
     pub(super) fn constant(&mut self, e: &'a Expression, ty: &Type) -> Option<Value> {
         match &e.kind {
@@ -1116,10 +1135,10 @@ impl<'a> Lowerer<'a> {
                 _ => Some(self.string_global(value)),
             },
             ExpressionKind::IdentifierExpression { .. } => {
-                let &Resolution::Variant { enum_id, index } =
-                    self.program.resolutions.get(&e.id)?
-                else {
-                    return None;
+                let (enum_id, index) = match *self.program.resolutions.get(&e.id)? {
+                    Resolution::Variant { enum_id, index } => (enum_id, index),
+                    Resolution::Function(id) => return Some(self.function_value(id)),
+                    _ => return None,
                 };
                 let discriminant = self.discriminants[enum_id][index];
                 match self.enum_layouts[enum_id].clone() {
