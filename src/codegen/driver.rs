@@ -38,6 +38,24 @@ pub fn build_object(module: &Module, output: &Path, optimization: u8) -> Result<
     compile(module, output, optimization)
 }
 
+/// The assembly of the object file `build_object` makes, in the host's syntax.
+#[cfg(feature = "inkwell")]
+pub fn assembly(module: &Module, optimization: u8) -> Result<String, CodegenError> {
+    super::inkwell::InkwellBackend { optimization }.assembly(module)
+}
+
+/// The assembly of the object file `build_object` makes, in the host's syntax.
+#[cfg(not(feature = "inkwell"))]
+pub fn assembly(module: &Module, optimization: u8) -> Result<String, CodegenError> {
+    let scratch = Scratch::new()?;
+    let sources = write_sources(&scratch, &[module])?;
+    let output = scratch.0.join("output.s");
+    let mut command = Command::new("clang");
+    command.arg("-S").arg("-x").arg("ir").args(&sources);
+    run_clang(command, &output, optimization)?;
+    Ok(std::fs::read_to_string(output)?)
+}
+
 /// A directory for intermediate files, removed when dropped.
 struct Scratch(PathBuf);
 

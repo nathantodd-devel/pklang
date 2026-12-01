@@ -76,9 +76,10 @@ pkcc -O2 -o hi examples/hello.pk     # optimized (-O0 to -O3), named hi
 pkcc -c examples/hello.pk            # just an object file: ./hello.o
 pkcc -g examples/fib.pk              # with debug info, for gdb or lldb
 pkld -o hello hello.o                # link object files, with the standard library
-pkcheck examples/hello.pk            # report errors without compiling
+pklint examples/hello.pk             # report errors without compiling
 pkfilt _P3geo6originF                # geo::origin(); with no symbols, filters stdin
 pkemit llvm examples/hello.pk        # print the LLVM IR
+pkemit asm -O2 examples/hello.pk     # or the assembly it compiles to
 pkemit ast examples/hello.pk         # or the syntax tree, or `tokens`
 ```
 
@@ -464,7 +465,7 @@ pkcc -c main.pk                # writes main.o
 pkld main.o geometry.o -o main
 ```
 
-`pkemit llvm` prints the named file's module only. The language
+`pkemit llvm` and `pkemit asm` print the named file's module only. The language
 server reads imported files from disk, so it sees their last saved contents.
 
 **Limits:**
@@ -513,7 +514,7 @@ fn main() -> s32 { geo::is_origin(geo::detail::origin()) as s32 }
 
 ## Checking
 
-`pkcheck`, and every tool that compiles, runs the checker after
+`pklint`, and every tool that compiles, runs the checker after
 parsing. Besides undefined names and misplaced constructs, it checks the type
 of every expression.
 
@@ -671,7 +672,7 @@ Every object file names the compiler that built it in its `.comment` section
 (`readelf -p .comment hello` shows `pklang 0.1.0 (...)`, from
 `pklang::COMPILER_STRING`).
 
-**Debug info.** With `-g` (on `pkcc`, `pkrun` and `pkemit llvm`), modules carry
+**Debug info.** With `-g` (on `pkcc`, `pkrun`, `pkemit llvm` and `pkemit asm`), modules carry
 DWARF 4 debug info, so gdb and lldb can set breakpoints by function name or
 line, step through source, and print variables:
 
@@ -815,7 +816,7 @@ src/
   error.rs     Shared GenericError<K> positioned error type
   lib.rs       Library root
   cli.rs       What the command-line tools share
-  bin/         The tools: pkcc, pkld, pkrun, pkcheck, pkemit, pkfilt, pklsp
+  bin/         The tools: pkcc, pkld, pkrun, pklint, pkemit, pkfilt, pklsp
 editors/       Editor support: tree-sitter-pklang/ (grammar and queries),
                zed/, vscode/, neovim/, helix/
 examples/      Sample .pk source files, with expected output in .out files

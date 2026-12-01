@@ -8,7 +8,7 @@ const TOOLS: &[(&str, &str)] = &[
     ("pkcc", env!("CARGO_BIN_EXE_pkcc")),
     ("pkld", env!("CARGO_BIN_EXE_pkld")),
     ("pkrun", env!("CARGO_BIN_EXE_pkrun")),
-    ("pkcheck", env!("CARGO_BIN_EXE_pkcheck")),
+    ("pklint", env!("CARGO_BIN_EXE_pklint")),
     ("pkemit", env!("CARGO_BIN_EXE_pkemit")),
     ("pkfilt", env!("CARGO_BIN_EXE_pkfilt")),
     ("pklsp", env!("CARGO_BIN_EXE_pklsp")),
@@ -30,8 +30,8 @@ fn pkrun(args: &[&str]) -> Output {
     run_tool(env!("CARGO_BIN_EXE_pkrun"), args)
 }
 
-fn pkcheck(args: &[&str]) -> Output {
-    run_tool(env!("CARGO_BIN_EXE_pkcheck"), args)
+fn pklint(args: &[&str]) -> Output {
+    run_tool(env!("CARGO_BIN_EXE_pklint"), args)
 }
 
 fn pkemit(args: &[&str]) -> Output {
@@ -91,7 +91,7 @@ fn missing_arguments_are_usage_errors() {
 
 #[test]
 fn check_is_silent_on_success() {
-    let output = pkcheck(&["examples/hello.pk"]);
+    let output = pklint(&["examples/hello.pk"]);
     assert!(output.status.success());
     assert_eq!(stdout(&output), "");
     assert_eq!(stderr(&output), "");
@@ -103,7 +103,7 @@ fn errors_show_the_source_line() {
         "bad.pk",
         "fn f() -> s32 {\n    let a = count + 1;\n    a\n}\n",
     );
-    let output = pkcheck(&[&file]);
+    let output = pklint(&[&file]);
     assert_eq!(output.status.code(), Some(1));
     let expected = format!(
         "error: Undefined name 'count'\n \
@@ -119,10 +119,10 @@ fn errors_show_the_source_line() {
 #[test]
 fn errors_from_every_stage_are_rendered() {
     let lexer = write_program("lex.pk", "let a = $;\n");
-    assert!(stderr(&pkcheck(&[&lexer])).contains("Unexpected character '$'"));
+    assert!(stderr(&pklint(&[&lexer])).contains("Unexpected character '$'"));
 
     let parser = write_program("parse.pk", "let a = ;\nlet b = ;\n");
-    let output = stderr(&pkcheck(&[&parser]));
+    let output = stderr(&pklint(&[&parser]));
     assert!(output.contains("2 | let b = ;"), "{output}");
     assert!(output.ends_with("due to 2 errors\n"), "{output}");
 }
@@ -130,13 +130,13 @@ fn errors_from_every_stage_are_rendered() {
 #[test]
 fn colors_only_when_asked() {
     let file = write_program("color.pk", "let a = b;\n");
-    assert!(!stderr(&pkcheck(&[&file])).contains('\x1b'));
-    assert!(stderr(&pkcheck(&["--color", "always", &file])).contains("\x1b[1;31merror"));
+    assert!(!stderr(&pklint(&[&file])).contains('\x1b'));
+    assert!(stderr(&pklint(&["--color", "always", &file])).contains("\x1b[1;31merror"));
 }
 
 #[test]
 fn missing_files_are_reported() {
-    let output = pkcheck(&["does-not-exist.pk"]);
+    let output = pklint(&["does-not-exist.pk"]);
     assert_eq!(output.status.code(), Some(1));
     assert!(stderr(&output).starts_with("error: could not read `does-not-exist.pk`"));
 }
@@ -160,6 +160,60 @@ fn emit_prints_each_stage() {
             .unwrap()
             .contains("define i32 @main(")
     );
+}
+
+#[test]
+fn emit_asm_matches_what_pkcc_compiles() {
+    if !have_clang() {
+        return;
+    }
+    let directory = write_project("asm", &[("shapes/geo.pk", GEO), ("main.pk", MAIN)]);
+    let path = |name: &str| directory.join(name).to_str().unwrap().to_owned();
+
+    let assembly = pkemit(&["asm", &path("shapes/geo.pk")]);
+    assert!(assembly.status.success(), "{}", stderr(&assembly));
+    assert!(stdout(&assembly).contains("_P3geo3addF"));
+    assert!(!stdout(&assembly).contains('\0'));
+    assert!(!stdout(&assembly).contains(".debug_line"));
+    let debug = pkemit(&["asm", "-g", &path("shapes/geo.pk")]);
+    assert!(stdout(&debug).contains(".debug_line"));
+    let optimized = pkemit(&["asm", "-O2", &path("shapes/geo.pk")]);
+    assert_ne!(stdout(&assembly), stdout(&optimized));
+
+    // Assembling it gives the code `pkcc -c` writes
+    for level in ["-O0", "-O2"] {
+        for (file, name) in [("main.pk", "main"), ("shapes/geo.pk", "geo")] {
+            let source = path(&format!("{name}.s"));
+            let output = pkemit(&["asm", level, &path(file), "-o", &source]);
+            assert!(output.status.success(), "{}", stderr(&output));
+            assert_eq!(stdout(&output), "");
+            let object = path(&format!("{name}.o"));
+            let assembled = Command::new("clang")
+                .args(["-c", &source, "-o", &object])
+                .output()
+                .unwrap();
+            assert!(assembled.status.success(), "{}", stderr(&assembled));
+
+            let compiled = path(&format!("{name}-pkcc.o"));
+            let output = pkcc(&["-c", level, &path(file), "-o", &compiled]);
+            assert!(output.status.success(), "{}", stderr(&output));
+            let text = |object: &str| {
+                let output = Command::new("objdump")
+                    .args(["-s", "-j", ".text", object])
+                    .output()
+                    .unwrap();
+                assert!(output.status.success(), "{}", stderr(&output));
+                // Past the line naming the file
+                stdout(&output).split_once("Contents").unwrap().1.to_owned()
+            };
+            assert_eq!(text(&object), text(&compiled), "{file} {level}");
+        }
+        let program = path("linked");
+        let linked = pkld(&[&path("main.o"), &path("geo.o"), "-o", &program]);
+        assert!(linked.status.success(), "{}", stderr(&linked));
+        let output = Command::new(&program).output().unwrap();
+        assert_eq!(stdout(&output), "4 6\n");
+    }
 }
 
 #[test]
@@ -233,7 +287,7 @@ fn main() -> s32 {
 
 #[test]
 fn a_missing_standard_library_is_reported() {
-    let output = Command::new(env!("CARGO_BIN_EXE_pkcheck"))
+    let output = Command::new(env!("CARGO_BIN_EXE_pklint"))
         .args(["examples/basic.pk"])
         .env("PKLANG_STD", "/nonexistent/std")
         .output()
@@ -371,7 +425,7 @@ fn errors_in_imported_files_show_their_source() {
             ("main.pk", "import geo::f;\n"),
         ],
     );
-    let output = pkcheck(&[directory.join("main.pk").to_str().unwrap()]);
+    let output = pklint(&[directory.join("main.pk").to_str().unwrap()]);
     assert_eq!(output.status.code(), Some(1));
     let geo = directory.join("geo.pk");
     let geo = geo.display();

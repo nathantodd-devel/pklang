@@ -6,7 +6,7 @@ use pklang::cli::{Options, Session, exit_code};
 
 /// Checks a pklang program for errors without compiling it
 #[derive(Parser)]
-#[command(name = "pkcheck", version)]
+#[command(name = "pklint", version)]
 struct Cli {
     /// The `.pk` file to check
     file: PathBuf,

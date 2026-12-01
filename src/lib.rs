@@ -1,7 +1,7 @@
 /// Names this compiler in what it builds: the producer of their debug info,
 /// and the `.comment` section of their object files, as `readelf -p .comment`
 /// shows.
-pub const COMPILER_STRING: &str = concat!("pklang ", env!("CARGO_PKG_VERSION"), " (2026-11-18)");
+pub const COMPILER_STRING: &str = concat!("pklang ", env!("CARGO_PKG_VERSION"), " (", env!("BUILD_DATE_0"), "-", env!("BUILD_DATE_1"), "-", env!("BUILD_DATE_2"), ")");
 
 pub mod checker;
 pub mod cli;

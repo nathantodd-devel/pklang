@@ -274,6 +274,18 @@ impl Session {
         })
     }
 
+    /// The assembly this file alone compiles to.
+    pub fn assembly(&self, optimization: u8) -> Result<String, Failed> {
+        let checked = self.check()?;
+        let module = self.timed("Generating code", || {
+            self.lower(&self.file, &checked.ast, &checked.program)
+        })?;
+        self.timed("Building", || {
+            codegen::driver::assembly(&module, optimization)
+        })
+        .map_err(|error| self.fail(&error.to_string()))
+    }
+
     /// Builds an executable from this file and the files it imports, or with
     /// `object`, an object file from this file alone.
     pub fn build(&self, output: &Path, optimization: u8, object: bool) -> Result<(), Failed> {

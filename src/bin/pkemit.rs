@@ -18,7 +18,11 @@ struct Cli {
     #[arg(short, long)]
     output: Option<PathBuf>,
 
-    /// With `llvm`, include debug info, for gdb and lldb: line tables,
+    /// With `asm`, the optimization level
+    #[arg(short = 'O', default_value_t = 0, value_parser = clap::value_parser!(u8).range(0..=3))]
+    optimization: u8,
+
+    /// With `llvm` or `asm`, include debug info, for gdb and lldb: line tables,
     /// functions, and variables with their types
     #[arg(short = 'g')]
     debug: bool,
@@ -35,6 +39,8 @@ enum Stage {
     Ast,
     /// The LLVM IR, as `.ll` text
     Llvm,
+    /// The assembly the LLVM IR compiles to, for this machine
+    Asm,
 }
 
 fn write_output(session: &Session, output: Option<&Path>, text: &str) -> Result<(), Failed> {
@@ -61,6 +67,7 @@ fn emit(cli: &Cli) -> Result<ExitCode, Failed> {
             serde_json::to_string_pretty(&ast).expect("the AST serializes to JSON") + "\n"
         }
         Stage::Llvm => session.llvm()?,
+        Stage::Asm => session.assembly(cli.optimization)?,
     };
     write_output(&session, cli.output.as_deref(), &text)?;
     Ok(ExitCode::SUCCESS)

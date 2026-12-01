@@ -47,6 +47,18 @@ impl Backend for InkwellBackend {
     type Output = Vec<u8>;
 
     fn emit(&self, module: &Module) -> Result<Vec<u8>, CodegenError> {
+        self.write(module, FileType::Object)
+    }
+}
+
+impl InkwellBackend {
+    /// The assembly of the object file `emit` makes.
+    pub fn assembly(&self, module: &Module) -> Result<String, CodegenError> {
+        let text = self.write(module, FileType::Assembly)?;
+        Ok(String::from_utf8_lossy(&text).into_owned())
+    }
+
+    fn write(&self, module: &Module, file_type: FileType) -> Result<Vec<u8>, CodegenError> {
         let context = Context::create();
         let llvm_module = build(&context, module, self.optimization)?;
         let machine = target_machine(self.optimization)?;
@@ -60,9 +72,9 @@ impl Backend for InkwellBackend {
             )
             .map_err(|error| llvm_error("optimizing", &error))?;
         machine
-            .write_to_memory_buffer(&llvm_module, FileType::Object)
+            .write_to_memory_buffer(&llvm_module, file_type)
             .map(|buffer| buffer.as_slice().to_vec())
-            .map_err(|error| llvm_error("writing an object file", &error))
+            .map_err(|error| llvm_error("generating machine code", &error))
     }
 }
 
