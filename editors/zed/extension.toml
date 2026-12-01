@@ -15,5 +15,5 @@ languages = ["pklang"]
 # set `repository` to `file:///path/to/pklang`.
 [grammars.pklang]
 repository = "https://github.com/nathantodd-devel/pklang"
-rev = "93398aefd2f39e017a5470c08b89c63185745697"
+rev = "main"
 path = "editors/tree-sitter-pklang"
