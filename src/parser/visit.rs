@@ -39,9 +39,13 @@ fn walk_type<'a>(typeinfo: &'a TypeInfo, visit: &mut impl FnMut(Node<'a>)) {
         }
         TypeInfo::ArrayType {
             element,
+            size_expression,
             initializer,
             ..
         } => {
+            if let Some(size) = size_expression {
+                walk_expression(&size.value, visit);
+            }
             walk_type(element, visit);
             if let Some(initializer) = initializer {
                 walk_expression(initializer, visit);
@@ -84,6 +88,22 @@ fn walk_expression<'a>(expression: &'a Expression, visit: &mut impl FnMut(Node<'
         | ExpressionKind::AtExpression
         | ExpressionKind::BreakExpression
         | ExpressionKind::ContinueExpression => {}
+        ExpressionKind::StaticAssertExpression { condition, .. } => {
+            walk_expression(condition, visit);
+        }
+        // Every branch, though only one is compiled
+        ExpressionKind::CompileIfExpression {
+            branches,
+            otherwise,
+        } => {
+            for branch in branches {
+                walk_expression(&branch.condition, visit);
+                walk_block(&branch.block, visit);
+            }
+            if let Some(block) = otherwise {
+                walk_block(block, visit);
+            }
+        }
         ExpressionKind::TypeExpression { typeinfo }
         | ExpressionKind::TypeInfoExpression { typeinfo }
         | ExpressionKind::OffsetOfExpression { typeinfo, .. } => walk_type(typeinfo, visit),

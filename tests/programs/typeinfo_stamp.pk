@@ -1,0 +1,56 @@
+// Converting a *void to a pointer to a reflected type sets its _typeinfo
+import std::io::printf;
+import std::mem::{malloc, free, memset};
+
+reflect struct Point { x: s32, y: s32 }
+reflect enum Shape { Circle(f32), Empty }
+struct Plain { x: s32 }
+
+fn name(p: *Point) -> u8[?] { p._typeinfo.name }
+
+fn fresh() -> ?*Point { malloc(sizeof(Point)) }
+
+fn main() -> s32 {
+    // let, with malloc's ?*void
+    let a: ?*Point = malloc(sizeof(Point));
+    if (a == NULL) { 1 }
+    printf("%s\n", a._typeinfo.name);
+
+    // a cast, an assignment, an argument and a return
+    let raw: *void = malloc(sizeof(Point)) as *void;
+    memset(raw, 0, sizeof(Point));
+    let b = raw as *Point;
+    printf("%s\n", b._typeinfo.name);
+    let c: ?*Point = NULL;
+    c = malloc(sizeof(Point));
+    if (c == NULL) { 2 }
+    printf("%s\n", c._typeinfo.name);
+    let d = malloc(sizeof(Point));
+    if (d == NULL) { 3 }
+    memset(d, 0, sizeof(Point));
+    printf("%s\n", name(d));
+    let e = fresh();
+    if (e == NULL) { 4 }
+    printf("%s\n", e._typeinfo.name);
+
+    // an enum
+    let s: ?*Shape = malloc(sizeof(Shape));
+    if (s == NULL) { 5 }
+    printf("%s\n", s._typeinfo.name);
+
+    // NULL isn't written to, and comparing doesn't write
+    let none: ?*Point = 0 as ?*void;
+    printf("%d\n", none == NULL);
+    let blank = malloc(sizeof(Point));
+    if (blank == NULL) { 6 }
+    memset(blank, 0, sizeof(Point));
+    let same = blank == (a as *void);
+    let first: *?*void = blank as **void as *?*void;
+    printf("%d %d\n", same, *first == NULL);
+
+    // not reflected: nothing to set
+    let plain: ?*Plain = malloc(sizeof(Plain));
+    if (plain == NULL) { 7 }
+    free(a);
+    0
+}

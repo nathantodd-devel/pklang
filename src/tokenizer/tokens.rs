@@ -173,6 +173,7 @@ string_enum!(Keyword {
     OffsetOf = "offsetof",
     Reflect = "reflect",
     TypeInfoOf = "typeinfo",
+    StaticAssert = "static_assert",
 });
 
 string_enum!(Punctuation {
@@ -198,6 +199,7 @@ string_enum!(Punctuation {
     Eq = "==",
     Neq = "!=",
     Not = "!",
+    Hash = "#",
     Comma = ",",
     Ellipsis = "...",
     Dot = ".",

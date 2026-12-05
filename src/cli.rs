@@ -33,9 +33,26 @@ pub struct Options {
         value_delimiter = ','
     )]
     pub libraries: Vec<String>,
+
+    /// Define a constant for `#if` and the program: `-D DEBUG` is `true`,
+    /// and `-D SIZE=4096` an integer. `defined(NAME)` tests for one
+    #[arg(short = 'D', value_name = "NAME[=VALUE]")]
+    pub defines: Vec<String>,
 }
 
 impl Options {
+    /// Sets the defines of `-D` for every file checked.
+    fn define(&self) -> Result<(), Failed> {
+        let defines = self
+            .defines
+            .iter()
+            .map(|define| crate::checker::parse_define(define))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|message| fail(self.color(), &message))?;
+        crate::checker::set_defines(defines);
+        Ok(())
+    }
+
     /// Makes the standard library include the libraries of `--use`.
     fn use_libraries(&self) -> Result<(), Failed> {
         modules::use_libraries(&self.libraries).map_err(|unknown| {
@@ -204,6 +221,7 @@ pub struct Session {
 impl Session {
     pub fn open(path: &Path, options: &Options, debug: bool) -> Result<Self, Failed> {
         let color = options.color();
+        options.define()?;
         options.use_libraries()?;
         let file = path.display().to_string();
 

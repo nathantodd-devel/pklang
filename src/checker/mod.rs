@@ -4,6 +4,8 @@
 //! sense.
 
 mod builtins;
+mod conditional;
+mod constant;
 mod errors;
 mod imports;
 mod types;
@@ -17,6 +19,8 @@ pub fn module_members(name: &str) -> Option<Vec<&'static str>> {
 pub fn is_primitive(name: &str) -> bool {
     builtins::PRIMITIVES.contains(&name)
 }
+pub use conditional::{parse_define, set_defines};
+pub use constant::ConstValue;
 pub use errors::*;
 pub use imports::{Imports, Interface};
 pub use types::{IntType, Type};
@@ -110,6 +114,9 @@ impl EnumDef {
 pub struct FunctionDef {
     pub name: String,
     pub path: ItemPath,
+    /// `const fn`: constant expressions can call it, running it at compile
+    /// time.
+    pub constant: bool,
     /// The module it was imported from, or `None` if it's declared in this
     /// file.
     pub module: Option<String>,
@@ -149,6 +156,8 @@ pub struct VariableInfo {
     pub name: String,
     /// For a global, the namespace it's declared in; otherwise empty.
     pub path: ItemPath,
+    /// For a `const` set to a constant expression, its value.
+    pub value: Option<ConstValue>,
     /// Where it's declared: its `let`, parameter list, loop or pattern.
     pub position: Location,
     pub ty: Type,
@@ -247,6 +256,21 @@ pub struct CheckedProgram {
     /// The names in each namespace, including the standard library's and
     /// nested namespaces', by its path, for editor completion.
     pub namespaces: BTreeMap<String, Vec<String>>,
+    /// The values of constant expressions, by expression id: array sizes,
+    /// enum values, and the values of `const`s, which are generated as
+    /// those values rather than computed at run time.
+    pub constant_values: HashMap<usize, ConstValue>,
+    /// For each `#if` decided, the index of its compiled branch: one past
+    /// the last for `#else`, and `usize::MAX` if nothing is compiled.
+    pub chosen_branches: HashMap<usize, usize>,
+    /// The final values of blocks whose value would be thrown away, which
+    /// return from their function instead: the `1` in
+    /// `if (p == NULL) { 1 }`.
+    pub implicit_returns: HashSet<usize>,
+    /// Expressions converting a `*void` to a pointer to a reflected struct
+    /// or enum, with that type: the `_typeinfo` of what it points at is set
+    /// then, as `malloc`'s memory has none.
+    pub type_stamps: HashMap<usize, Type>,
 }
 
 #[derive(Debug, Clone)]
@@ -332,6 +356,54 @@ enum Item<'a> {
     Function(&'a Expression, usize),
 }
 
+impl Item<'_> {
+    fn pending(&self) -> Pending {
+        match *self {
+            Item::Struct(_, id) => Pending::Struct(id),
+            Item::Enum(_, id) => Pending::Enum(id),
+            Item::Function(_, id) => Pending::Function(id),
+        }
+    }
+
+    /// The declaration, without a function's body, which resolving it
+    /// doesn't need.
+    fn signature(&self) -> Expression {
+        match *self {
+            Item::Struct(item, _) | Item::Enum(item, _) => item.clone(),
+            Item::Function(item, _) => {
+                let kind = match &item.kind {
+                    ExpressionKind::FunctionDeclarationExpression {
+                        public,
+                        constant,
+                        name,
+                        params,
+                        return_type,
+                        ..
+                    } => ExpressionKind::FunctionDeclarationExpression {
+                        public: *public,
+                        constant: *constant,
+                        doc: None,
+                        name: name.clone(),
+                        params: params.clone(),
+                        return_type: return_type.clone(),
+                        body: Block {
+                            body: Vec::new(),
+                            result: None,
+                        },
+                    },
+                    other => other.clone(),
+                };
+                Expression {
+                    kind,
+                    id: item.id,
+                    position: item.position,
+                    tokens: item.tokens.clone(),
+                }
+            }
+        }
+    }
+}
+
 /// Something `break` can leave: a loop, `do` or `switch`.
 #[derive(Debug, Clone, Default)]
 struct Frame {
@@ -399,6 +471,47 @@ pub struct Checker {
     /// How many items of each name have been declared at each path.
     item_counts: HashMap<ItemPath, usize>,
     errors: Vec<CheckError>,
+    /// How many constant expressions deep checking is. Inside one, items
+    /// that haven't been resolved yet are resolved when they're named.
+    constant_depth: usize,
+    /// Items declared but not resolved yet, with their namespace, so a
+    /// constant expression can resolve one early. Functions are kept
+    /// without their bodies.
+    pending: HashMap<Pending, (ItemPath, Expression)>,
+    /// The items being resolved, innermost last, to catch one that needs
+    /// itself.
+    resolving: Vec<Pending>,
+    /// The variables of the top-level `const`s, declared before anything is
+    /// checked, by the id of their `let`, in the order they're written.
+    hoisted: Vec<(usize, usize)>,
+    /// The ids of the hoisted `const`s that have been checked.
+    checked_constants: HashSet<usize>,
+    /// The names given with `-D`, for `defined(NAME)`.
+    defines: HashSet<String>,
+    /// The declarations of this file's `const fn`s, with their namespaces,
+    /// so a constant expression can check one and run it.
+    const_functions: HashMap<usize, (ItemPath, Expression)>,
+    /// The ids of the function declarations that have been checked.
+    checked_functions: HashSet<usize>,
+    /// The values of the variables of the `const fn` calls being run at
+    /// compile time, innermost last.
+    const_frames: Vec<HashMap<usize, ConstValue>>,
+    /// How many steps the constant expression being worked out has taken,
+    /// to stop one that runs too long.
+    const_steps: usize,
+    /// Where the stack was when the outermost `const fn` call being run
+    /// started, to stop deep recursion before the stack runs out.
+    const_stack_base: Option<usize>,
+}
+
+/// An item that's declared but may not be resolved yet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Pending {
+    Struct(usize),
+    Enum(usize),
+    Function(usize),
+    /// A top-level `const`, by its variable
+    Constant(usize),
 }
 
 impl Checker {
@@ -428,6 +541,17 @@ impl Checker {
             function_path: Vec::new(),
             item_counts: HashMap::new(),
             errors: Vec::new(),
+            constant_depth: 0,
+            pending: HashMap::new(),
+            resolving: Vec::new(),
+            hoisted: Vec::new(),
+            checked_constants: HashSet::new(),
+            defines: HashSet::new(),
+            const_functions: HashMap::new(),
+            checked_functions: HashSet::new(),
+            const_frames: Vec::new(),
+            const_steps: 0,
+            const_stack_base: None,
         }
     }
 
@@ -471,7 +595,9 @@ impl Checker {
         for interface in &interfaces {
             self.merge_namespaces(interface, Location { start, end: start });
         }
+        self.declare_builtin_constants();
         self.declare_items(ast);
+        self.check_hoisted_constants();
         self.check_items(ast);
 
         self.program.namespaces = self
@@ -499,6 +625,9 @@ impl Checker {
 
     /// Checks the declarations at the top level or in a namespace.
     fn check_items(&mut self, items: &[Expression]) {
+        let program = std::mem::take(&mut self.program);
+        let items = program.active_items(items);
+        self.program = program;
         for item in items {
             if is_declaration(&item.kind) {
                 self.check_expression(item);
@@ -630,6 +759,8 @@ impl Checker {
     /// including those in namespaces. Names are declared first, so
     /// declarations can refer to each other.
     fn declare_items<'a>(&mut self, items: impl IntoIterator<Item = &'a Expression>) {
+        // A top-level `#if` is decided as it's declared, so its condition
+        // can use what's declared above it
         let items: Vec<&Expression> = items.into_iter().collect();
 
         // Imports first, so a declaration clashing with one is what's
@@ -671,10 +802,9 @@ impl Checker {
             })
             .collect();
         for (namespace, item) in declared {
-            if namespace == self.namespace {
-                self.resolve_item(item);
-            } else {
-                self.with_namespace(&namespace, |checker| checker.resolve_item(item));
+            // Already resolved if a constant expression needed it
+            if self.pending.remove(&item.pending()).is_some() {
+                self.resolve_in(&namespace, item);
             }
         }
 
@@ -722,10 +852,19 @@ impl Checker {
             let position = item.position;
             match &item.kind {
                 ExpressionKind::FunctionDeclarationExpression {
-                    public, doc, name, ..
+                    public,
+                    doc,
+                    constant,
+                    name,
+                    ..
                 } => {
                     let id = self.declare_function(item, *public, name, doc, None, false);
-                    declared.push((self.namespace.clone(), Item::Function(item, id)));
+                    if *constant {
+                        self.program.functions[id].constant = true;
+                        self.const_functions
+                            .insert(id, (self.namespace.clone(), item.clone()));
+                    }
+                    self.push_declared(declared, Item::Function(item, id));
                 }
                 ExpressionKind::ExternFunctionDeclarationExpression {
                     public,
@@ -740,7 +879,7 @@ impl Checker {
                     }
                     let c_name = Some(name.clone());
                     let id = self.declare_function(item, *public, name, doc, c_name, *variadic);
-                    declared.push((self.namespace.clone(), Item::Function(item, id)));
+                    self.push_declared(declared, Item::Function(item, id));
                 }
                 ExpressionKind::StructDeclarationExpression {
                     public,
@@ -769,7 +908,7 @@ impl Checker {
                     });
                     self.declare(name, Symbol::Struct(id), position);
                     self.export(*public, name, Export::Struct(id), position);
-                    declared.push((self.namespace.clone(), Item::Struct(item, id)));
+                    self.push_declared(declared, Item::Struct(item, id));
                 }
                 ExpressionKind::EnumDeclarationExpression {
                     public,
@@ -791,13 +930,49 @@ impl Checker {
                     });
                     self.declare(name, Symbol::Enum(id), position);
                     self.export(*public, name, Export::Enum(id), position);
-                    declared.push((self.namespace.clone(), Item::Enum(item, id)));
+                    self.push_declared(declared, Item::Enum(item, id));
                 }
                 // Declared by `declare_items`
                 ExpressionKind::ImportExpression { .. } => {
                     if !self.namespace.is_empty() && self.at_top_level() {
                         self.error(CheckErrorKind::ImportInNamespace, position);
                     }
+                }
+                // A top-level `const` is declared now, so constant expressions
+                // anywhere in the file can use it; it's checked when one
+                // first does, or before the functions are
+                ExpressionKind::LetExpression {
+                    constant: true,
+                    abi: None,
+                    name,
+                    value: Some(_),
+                    ..
+                } if self.at_top_level() => {
+                    let variable = self.new_variable(name, Type::Unknown, true, position);
+                    self.bind_variable(variable, position);
+                    self.hoisted.push((item.id, variable));
+                    self.pending.insert(
+                        Pending::Constant(variable),
+                        (self.namespace.clone(), item.clone()),
+                    );
+                }
+                // The chosen block's declarations are the file's
+                ExpressionKind::CompileIfExpression {
+                    branches,
+                    otherwise,
+                } if self.at_top_level() => {
+                    let Some(block) = self.choose_block(item.id, branches, otherwise.as_ref())
+                    else {
+                        continue;
+                    };
+                    let inner: Vec<&Expression> =
+                        block.body.iter().chain(block.result.as_deref()).collect();
+                    for import in &inner {
+                        if let ExpressionKind::ImportExpression { module, imports } = &import.kind {
+                            self.declare_import(module, imports, import.position);
+                        }
+                    }
+                    self.declare_names(inner, declared);
                 }
                 ExpressionKind::NamespaceExpression { path, items, .. } => {
                     if !self.at_top_level() {
@@ -811,6 +986,14 @@ impl Checker {
                 _ => {}
             }
         }
+    }
+
+    /// Adds `item` to `declared`, with the current namespace, and notes it
+    /// as pending, so a constant expression can resolve it early.
+    fn push_declared<'a>(&mut self, declared: &mut Vec<(ItemPath, Item<'a>)>, item: Item<'a>) {
+        self.pending
+            .insert(item.pending(), (self.namespace.clone(), item.signature()));
+        declared.push((self.namespace.clone(), item));
     }
 
     /// Declares a function, or with `c_name` an `extern "C"` one, whose
@@ -829,6 +1012,7 @@ impl Checker {
         self.program.functions.push(FunctionDef {
             name: name.to_owned(),
             path,
+            constant: false,
             module: None,
             public: public && self.at_top_level(),
             position: item.position,
@@ -896,17 +1080,146 @@ impl Checker {
                 else {
                     return;
                 };
-                let types = params
+                let types: Vec<Type> = params
                     .iter()
                     .map(|param| self.resolve_type(&param.r#type, item.position))
                     .collect();
                 let return_type = return_type
                     .as_ref()
                     .map(|return_type| self.resolve_type(return_type, item.position));
+                if self.program.functions[id].constant {
+                    let name = self.program.functions[id].name.clone();
+                    for ty in types.iter().chain(&return_type) {
+                        self.check_const_function_type(&name, ty, item.position);
+                    }
+                }
                 let function = &mut self.program.functions[id];
                 function.params = types;
                 function.param_names = params.iter().map(|param| param.name.clone()).collect();
                 function.return_type = return_type;
+            }
+        }
+    }
+
+    /// Resolves `item` in `namespace`, noting that it's being resolved.
+    fn resolve_in(&mut self, namespace: &[String], item: Item) {
+        self.resolving.push(item.pending());
+        if namespace == self.namespace.as_slice() {
+            self.resolve_item(item);
+        } else {
+            self.with_namespace(namespace, |checker| checker.resolve_item(item));
+        }
+        self.resolving.pop();
+    }
+
+    /// Resolves an item a constant expression needs, if it isn't yet: a
+    /// `const` whose value it uses, or a struct, enum or function signature
+    /// it measures, builds or calls.
+    fn resolve_pending(&mut self, pending: Pending, name: &str, position: Location) {
+        let Some((namespace, item)) = self.pending.remove(&pending) else {
+            if self.resolving.contains(&pending) {
+                self.error(CheckErrorKind::DependsOnItself(name.to_owned()), position);
+            }
+            return;
+        };
+        match pending {
+            Pending::Constant(variable) => {
+                self.resolving.push(pending);
+                self.at_top_level_of(&namespace, |checker| checker.check_expression(&item));
+                self.resolving.pop();
+                // The scopes set aside meanwhile hold it too
+                self.refresh_variable(variable);
+            }
+            Pending::Struct(id) => self.resolve_in(&namespace, Item::Struct(&item, id)),
+            Pending::Enum(id) => self.resolve_in(&namespace, Item::Enum(&item, id)),
+            Pending::Function(id) => self.resolve_in(&namespace, Item::Function(&item, id)),
+        }
+    }
+
+    /// Resolves what `resolved` names if it's pending and a constant
+    /// expression is being checked. Returns whether it was pending.
+    fn resolve_named(&mut self, resolved: &Resolved, name: &str, position: Location) -> bool {
+        let pending = match resolved {
+            Resolved::Symbol(Symbol::Variable(variable)) => Pending::Constant(variable.id),
+            _ if self.constant_depth == 0 => return false,
+            Resolved::Symbol(Symbol::Struct(id)) => Pending::Struct(*id),
+            Resolved::Symbol(Symbol::Enum(id)) | Resolved::Variant { enum_id: id, .. } => {
+                Pending::Enum(*id)
+            }
+            Resolved::Symbol(Symbol::Function(id)) => Pending::Function(*id),
+            _ => return false,
+        };
+        if !self.pending.contains_key(&pending) && !self.resolving.contains(&pending) {
+            return false;
+        }
+        self.resolve_pending(pending, name, position);
+        true
+    }
+
+    /// Runs `check` as if at the top level of `namespace`, wherever the
+    /// checker is: for a declaration a constant expression needs checked
+    /// before its turn, like a `const` further down or a `const fn`.
+    fn at_top_level_of<T>(
+        &mut self,
+        namespace: &[String],
+        check: impl FnOnce(&mut Self) -> T,
+    ) -> T {
+        let context = std::mem::take(&mut self.context);
+        let flow = self.flow.replace(Facts::default());
+        let constant_depth = std::mem::take(&mut self.constant_depth);
+        // Only the built-in names' scope and the file's stay
+        let inner_scopes = self.scopes.split_off(2);
+        let outer_namespace = std::mem::take(&mut self.namespace);
+        let outer_path = std::mem::take(&mut self.function_path);
+        let result = self.with_namespace(namespace, check);
+        self.scopes.truncate(2);
+        self.scopes.extend(inner_scopes);
+        self.function_path = outer_path;
+        self.namespace = outer_namespace;
+        self.constant_depth = constant_depth;
+        self.flow = flow;
+        self.context = context;
+        result
+    }
+
+    /// Checks the body of `const fn` `id` now if it hasn't been, so a
+    /// constant expression can run it. Only this file's can be run.
+    fn check_const_function(&mut self, id: usize) -> bool {
+        let Some((namespace, item)) = self.const_functions.get(&id).cloned() else {
+            return false;
+        };
+        let name = self.program.functions[id].name.clone();
+        self.resolve_pending(Pending::Function(id), &name, item.position);
+        if !self.checked_functions.contains(&item.id) {
+            self.at_top_level_of(&namespace, |checker| checker.check_expression(&item));
+        }
+        true
+    }
+
+    /// Checks the top-level `const`s no constant expression has needed yet,
+    /// before the functions, which may use them.
+    fn check_hoisted_constants(&mut self) {
+        for (_, variable) in self.hoisted.clone() {
+            let name = self.program.variables[variable].name.clone();
+            let position = self.program.variables[variable].position;
+            if self.pending.contains_key(&Pending::Constant(variable)) {
+                self.resolve_pending(Pending::Constant(variable), &name, position);
+            }
+        }
+    }
+
+    /// Updates what the scopes and namespaces hold for variable `id`, once
+    /// a hoisted `const`'s type is known.
+    fn refresh_variable(&mut self, id: usize) {
+        let ty = self.program.variables[id].ty.clone();
+        let scopes = self.scopes.iter_mut().chain(self.namespaces.values_mut());
+        for scope in scopes {
+            for symbol in scope.values_mut() {
+                if let Symbol::Variable(variable) = symbol
+                    && variable.id == id
+                {
+                    variable.ty = ty.clone();
+                }
             }
         }
     }
@@ -953,6 +1266,9 @@ impl Checker {
         let mut shapes = Vec::new();
         let mut discriminants = Vec::new();
         let mut next = BigInt::from(0);
+        // As in C, a value can use the variants before it by name:
+        // `enum Flags { Read = 1, Write = Read << 1 }`
+        let mut earlier: HashMap<String, Symbol> = HashMap::new();
 
         for variant in variants {
             if !seen.insert(variant.name.as_str()) {
@@ -974,7 +1290,8 @@ impl Checker {
             shapes.push((variant.name.clone(), shape));
 
             if let Some(value) = &variant.value {
-                let found = self.check_expression(value);
+                self.scopes.push(earlier.clone());
+                let found = self.in_constant(|checker| checker.check_expression(value));
                 match &backing {
                     Some(backing) => self.coerce(&found, backing, value.position),
                     None if !found.is_integer() && found != Type::Unknown => {
@@ -983,13 +1300,38 @@ impl Checker {
                     None => {}
                 }
 
-                match constant_integer(value) {
-                    Some(constant) => next = constant,
-                    None if found.is_integer() => {
-                        self.error(CheckErrorKind::NotConstant, value.position);
+                match self.evaluate(value) {
+                    Ok(ConstValue::Int(constant)) => {
+                        self.program
+                            .constant_values
+                            .insert(value.id, ConstValue::Int(constant.clone()));
+                        next = constant;
                     }
-                    None => {}
+                    Err(not_constant) if found.is_integer() => {
+                        self.error(
+                            CheckErrorKind::NotConstantExpression(not_constant.reason),
+                            not_constant.position,
+                        );
+                    }
+                    _ => {}
                 }
+                self.scopes.pop();
+            }
+            if matches!(variant.fields, VariantFields::Unit) {
+                let ty = Type::UntypedInt(Some(next.clone()));
+                let variable = self.new_variable(&variant.name, ty.clone(), true, position);
+                let info = &mut self.program.variables[variable];
+                info.value = Some(ConstValue::Int(next.clone()));
+                // Seen only by the values after it, not as a global
+                info.global = false;
+                info.path = Vec::new();
+                let symbol = Symbol::Variable(Variable {
+                    id: variable,
+                    ty,
+                    constant: true,
+                    depth: 0,
+                });
+                earlier.insert(variant.name.clone(), symbol);
             }
             discriminants.push(next.clone());
             next += 1;
@@ -1076,6 +1418,16 @@ impl Checker {
     /// Resolves `name`, `Enum::Variant` or `module::member`, reporting an
     /// error and returning `None` if it doesn't exist.
     fn resolve_path(&mut self, path: &str, position: Location) -> Option<Resolved> {
+        let resolved = self.resolve_path_now(path, position)?;
+        // Inside a constant expression, what it names must be resolved,
+        // and a `const` must be checked to have its type
+        if self.resolve_named(&resolved, path, position) {
+            return self.resolve_path_now(path, position);
+        }
+        Some(resolved)
+    }
+
+    fn resolve_path_now(&mut self, path: &str, position: Location) -> Option<Resolved> {
         let segments: Vec<&str> = path.split("::").collect();
 
         if segments.len() > 1
@@ -1381,11 +1733,20 @@ impl Checker {
             TypeInfo::ArrayType {
                 element,
                 size,
+                size_expression,
                 initializer,
             } => {
+                let size = match size_expression {
+                    // `u8[LIMIT * 2]`
+                    Some(expression) => match self.array_size(&expression.value) {
+                        Some(size) => Some(size),
+                        None => return Type::Unknown,
+                    },
+                    None => *size,
+                };
                 let ty = Type::Array {
                     element: Box::new(self.resolve_type_inner(element, position)),
-                    size: *size,
+                    size,
                 };
                 // `u8[4]{0}` fills every element with 0
                 if let Some(initializer) = initializer {
@@ -1663,6 +2024,29 @@ impl Checker {
             return;
         }
         self.coerce(found, expected, expression.position);
+        if !matches!(expression.kind, ExpressionKind::NullLiteralExpression) {
+            self.note_type_stamp(expression.id, found, expected);
+        }
+    }
+
+    /// Notes expression `id` as stamping the `_typeinfo` of what it points
+    /// at if it converts a `*void` to a pointer to a reflected type.
+    fn note_type_stamp(&mut self, id: usize, from: &Type, to: &Type) {
+        if !(from.is_void_pointer() || from.is_optional_void_pointer()) {
+            return;
+        }
+        let to = to.non_null().unwrap_or_else(|| to.clone());
+        let Type::Pointer(pointee) = to else {
+            return;
+        };
+        let reflected = match *pointee {
+            Type::Struct(id) => self.program.structs[id].reflected,
+            Type::Enum(id) => self.program.enums[id].reflected,
+            _ => false,
+        };
+        if reflected {
+            self.program.type_stamps.insert(id, *pointee);
+        }
     }
 
     fn check_condition(&mut self, condition: &Expression) {
@@ -1750,6 +2134,7 @@ impl Checker {
             module: None,
             public: false,
             c_name: None,
+            value: None,
         });
         id
     }
@@ -1993,6 +2378,9 @@ impl Checker {
             self.check_expression(expression);
         }
         match &block.result {
+            Some(result) if self.program.implicit_returns.contains(&result.id) => {
+                self.check_implicit_return(result)
+            }
             Some(result) => self.check_expression(result),
             None if self.flow.is_none() => Type::Never,
             None => Type::Void,
@@ -2013,6 +2401,18 @@ impl Checker {
         match &expression.kind {
             // Declared up front by `declare_items`, and has no body
             ExpressionKind::ExternFunctionDeclarationExpression { .. } => Type::Void,
+            ExpressionKind::CompileIfExpression {
+                branches,
+                otherwise,
+            } => self.check_compile_if(id, branches, otherwise.as_ref()),
+            ExpressionKind::StaticAssertExpression {
+                condition,
+                message,
+                text,
+            } => {
+                self.check_static_assert(condition, message.as_deref(), text);
+                Type::Void
+            }
             ExpressionKind::NamespaceExpression { path, items, .. } => {
                 // Misplaced ones were reported by `declare_items`
                 if self.at_top_level() {
@@ -2150,9 +2550,19 @@ impl Checker {
             ExpressionKind::FunctionDeclarationExpression {
                 name, params, body, ..
             } => {
-                if let Some(&function) = self.function_ids.get(&id) {
+                // A `const fn` may have been checked for a constant
+                // expression that calls it
+                if let Some(&function) = self.function_ids.get(&id)
+                    && self.checked_functions.insert(id)
+                {
                     self.check_function(function, name, params, body, position);
+                    if self.program.functions[function].constant {
+                        self.check_const_body(name, body);
+                    }
                 }
+                Type::Void
+            }
+            ExpressionKind::LetExpression { .. } if self.checked_constants.contains(&id) => {
                 Type::Void
             }
             ExpressionKind::LetExpression {
@@ -2302,15 +2712,40 @@ impl Checker {
                         },
                         position,
                     );
+                } else if !matches!(value.kind, ExpressionKind::NullLiteralExpression) {
+                    self.note_type_stamp(id, &from, &to);
                 }
                 to
+            }
+            ExpressionKind::BinaryExpression {
+                operator: operator @ (BinaryOperator::LogicalAnd | BinaryOperator::LogicalOr),
+                left,
+                ..
+            } if self.constant_depth > 0
+                && {
+                    // In a constant expression, a left side that decides the
+                    // result means the right isn't checked, so
+                    // `defined(DEBUG) && DEBUG` works without `-D DEBUG`
+                    let left_type = self.check_expression(left);
+                    left_type == Type::Bool
+                        && matches!(
+                            self.evaluate(left),
+                            Ok(ConstValue::Bool(value)) if value == (*operator == BinaryOperator::LogicalOr)
+                        )
+                } =>
+            {
+                Type::Bool
             }
             ExpressionKind::BinaryExpression {
                 operator,
                 left,
                 right,
             } => {
-                let left_type = self.check_expression(left);
+                let left_type = match self.program.types.get(&left.id) {
+                    // Checked by the guard above
+                    Some(ty) if self.constant_depth > 0 => ty.clone(),
+                    _ => self.check_expression(left),
+                };
                 let right_type = match operator {
                     // The right side only runs if the left is true (or false,
                     // for `||`), so `p != NULL && *p == 0` is fine
@@ -2347,7 +2782,10 @@ impl Checker {
                 self.unary_result(*operator, ty, function_name, position)
             }
             ExpressionKind::CallExpression { callee, args } => {
-                self.check_call(callee, args, position)
+                match self.check_defined(expression, callee, args) {
+                    Some(ty) => ty,
+                    None => self.check_call(callee, args, position),
+                }
             }
             ExpressionKind::IndexExpression { target, index } => {
                 let target_type = self.check_expression(target);
@@ -2739,8 +3177,15 @@ impl Checker {
         }
         let declared = typeinfo.map(|typeinfo| self.resolve_type(typeinfo, position));
         // Created before the value is checked so `@` can refer to it, but only
-        // visible by name afterwards
-        let variable = self.new_variable(name, Type::Unknown, constant, position);
+        // visible by name afterwards, unless it's a top-level `const`, which
+        // was declared before anything was checked
+        let hoisted = self
+            .hoisted
+            .iter()
+            .find(|(let_id, _)| *let_id == id)
+            .map(|&(_, variable)| variable);
+        let variable =
+            hoisted.unwrap_or_else(|| self.new_variable(name, Type::Unknown, constant, position));
         self.program.declarations.insert(id, variable);
         // `let a: u8[4]{0};` is filled by its type's initializer
         let initialized = matches!(
@@ -2768,6 +3213,15 @@ impl Checker {
                             Type::Unknown
                         }
                         Type::Never => Type::Unknown,
+                        // A `const` set to a constant integer stays untyped,
+                        // like a literal, so it fits wherever it's used:
+                        // `u8[SIZE]`, `index < SIZE` with a `usize`
+                        Type::UntypedInt(_)
+                            if constant
+                                && let Ok(ConstValue::Int(value)) = self.evaluate(value) =>
+                        {
+                            Type::UntypedInt(Some(value))
+                        }
                         found => found.concrete(),
                     },
                 }
@@ -2792,8 +3246,24 @@ impl Checker {
         }
         self.program.variables[variable].ty = ty;
         self.program.variables[variable].public = public && self.at_top_level();
+        // A `const` set to a constant expression has that value, which other
+        // constant expressions can use
+        if constant
+            && let Some(value) = value
+            && let Ok(constant) = self.evaluate(value)
+        {
+            self.program
+                .constant_values
+                .insert(value.id, constant.clone());
+            self.program.variables[variable].value = Some(constant);
+        }
         self.export(public, name, Export::Variable(variable), position);
-        self.bind_variable(variable, position);
+        if hoisted.is_some() {
+            self.checked_constants.insert(id);
+            self.refresh_variable(variable);
+        } else {
+            self.bind_variable(variable, position);
+        }
         if value.is_some() || initialized || abi.is_some() {
             self.mark_assigned(variable);
         }
@@ -2871,6 +3341,9 @@ impl Checker {
                                 CheckErrorKind::AssignToConstant(name.clone()),
                                 target.position,
                             );
+                            // Already an error, so the value isn't checked
+                            // against its type too
+                            return (Type::Unknown, None);
                         }
                         // `p += 1` reads `p`, which may have been checked
                         // against NULL
@@ -3361,6 +3834,12 @@ impl Checker {
                 .collect();
             checker.program.functions[id].param_variables = variables;
 
+            // In a function with a result, a value nothing uses returns it
+            if function.return_type.is_some() && !generator {
+                for statement in &body.body {
+                    discarded_values(statement, &mut checker.program.implicit_returns);
+                }
+            }
             let result = checker.check_block_contents(body);
             let reachable_end = checker.flow.is_some();
 
@@ -3368,6 +3847,7 @@ impl Checker {
                 _ if generator => {}
                 (Some(return_type), Some(value)) if result != Type::Void => {
                     checker.coerce(&result, return_type, value.position);
+                    checker.note_type_stamp(value.id, &result, return_type);
                 }
                 (Some(return_type), _) if reachable_end => {
                     checker.error(
@@ -3385,6 +3865,29 @@ impl Checker {
         self.context = outer_context;
         self.flow = outer_flow;
         self.function_path = outer_path;
+    }
+
+    /// Checks the final value of a block whose value would be thrown away,
+    /// which returns it from the function. Something without a value, like
+    /// a call to a function returning nothing, stays a statement.
+    fn check_implicit_return(&mut self, result: &Expression) -> Type {
+        let found = self.check_expression(result);
+        let return_type = self
+            .context
+            .function
+            .as_ref()
+            .and_then(|function| function.return_type.clone());
+        match (found, return_type) {
+            (found @ (Type::Void | Type::Never), _) | (found, None) => {
+                self.program.implicit_returns.remove(&result.id);
+                found
+            }
+            (found, Some(return_type)) => {
+                self.coerce_expression(result, &found, &return_type);
+                self.flow = None;
+                Type::Never
+            }
+        }
     }
 
     fn check_return(&mut self, value: Option<&Expression>, position: Location) {
@@ -3637,42 +4140,6 @@ impl Checker {
     }
 }
 
-/// The value of an integer expression made only of literals and operators,
-/// like `1 << 4`.
-fn constant_integer(expression: &Expression) -> Option<BigInt> {
-    match &expression.kind {
-        ExpressionKind::IntegerLiteralExpression { value, .. } => Some(BigInt::from(value.clone())),
-        ExpressionKind::UnaryExpression {
-            operator: UnaryOperator::Neg,
-            operand,
-        } => constant_integer(operand).map(|value| -value),
-        ExpressionKind::BinaryExpression {
-            operator,
-            left,
-            right,
-        } => {
-            let left = constant_integer(left)?;
-            let right = constant_integer(right)?;
-            let shift = || usize::try_from(&right).ok().filter(|&shift| shift < 128);
-            let zero = BigInt::from(0);
-            Some(match operator {
-                BinaryOperator::Add => left + right,
-                BinaryOperator::Sub => left - right,
-                BinaryOperator::Mul => left * right,
-                BinaryOperator::Div if right != zero => left / right,
-                BinaryOperator::Mod if right != zero => left % right,
-                BinaryOperator::Shl => left << shift()?,
-                BinaryOperator::Shr => left >> shift()?,
-                BinaryOperator::And => left & right,
-                BinaryOperator::Or => left | right,
-                BinaryOperator::Xor => left ^ right,
-                _ => return None,
-            })
-        }
-        _ => None,
-    }
-}
-
 /// `&T` and `*T` are looked through for indexing and member access.
 fn strip_references(ty: Type) -> Type {
     match ty {
@@ -3791,6 +4258,8 @@ fn is_declaration(kind: &ExpressionKind) -> bool {
     matches!(
         kind,
         ExpressionKind::ImportExpression { .. }
+            | ExpressionKind::StaticAssertExpression { .. }
+            | ExpressionKind::CompileIfExpression { .. }
             | ExpressionKind::NamespaceExpression { .. }
             | ExpressionKind::FunctionDeclarationExpression { .. }
             | ExpressionKind::ExternFunctionDeclarationExpression { .. }
@@ -3815,4 +4284,66 @@ fn ends_with_jump(body: &Block) -> bool {
                     | ExpressionKind::ContinueExpression
             )
         })
+}
+
+/// Notes in `returns` the final values of the blocks in `statement` whose
+/// value is thrown away, because `statement` is: the branches of an `if` used
+/// as a statement, a plain block, a `switch`'s cases, and loop bodies.
+fn discarded_values(statement: &Expression, returns: &mut HashSet<usize>) {
+    match &statement.kind {
+        ExpressionKind::IfExpression {
+            then, otherwise, ..
+        } => {
+            discarded_block(then, returns);
+            if let Some(otherwise) = otherwise {
+                discarded_values(otherwise, returns);
+            }
+        }
+        ExpressionKind::BlockExpression { block: inner } => discarded_block(inner, returns),
+        ExpressionKind::SwitchExpression { cases, default, .. } => {
+            for case in cases {
+                discarded_block(&case.body, returns);
+            }
+            if let Some(default) = default {
+                discarded_block(default, returns);
+            }
+        }
+        ExpressionKind::WhileExpression { body, .. }
+        | ExpressionKind::LoopExpression { body }
+        | ExpressionKind::DoExpression { body, .. }
+        | ExpressionKind::ForExpression { body, .. }
+        | ExpressionKind::ForClauseExpression { body, .. } => discarded_block(body, returns),
+        ExpressionKind::CompileIfExpression {
+            branches,
+            otherwise,
+        } => {
+            for branch in branches {
+                discarded_block(&branch.block, returns);
+            }
+            if let Some(otherwise) = otherwise {
+                discarded_block(otherwise, returns);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn discarded_block(block: &Block, returns: &mut HashSet<usize>) {
+    for statement in &block.body {
+        discarded_values(statement, returns);
+    }
+    let Some(result) = block.result.as_deref() else {
+        return;
+    };
+    match result.kind {
+        _ if result.kind.is_block_like() => discarded_values(result, returns),
+        // Already leave the block
+        ExpressionKind::ReturnExpression { .. }
+        | ExpressionKind::BreakExpression
+        | ExpressionKind::ContinueExpression
+        | ExpressionKind::YieldExpression { .. } => {}
+        _ => {
+            returns.insert(result.id);
+        }
+    }
 }

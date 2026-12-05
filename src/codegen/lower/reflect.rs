@@ -8,7 +8,7 @@
 
 use super::{EnumLayout, Lowerer, wrap_int};
 use crate::checker::{IntType, ReflectionTypes, Resolution, Type, VariantShape};
-use crate::codegen::ir::{Global, Instruction, IrType, Linkage, Typed, Value};
+use crate::codegen::ir::{Global, Instruction, IntPredicate, IrType, Linkage, Typed, Value};
 use crate::codegen::{layout, mangle};
 use crate::parser::Expression;
 
@@ -118,6 +118,34 @@ impl Lowerer<'_> {
     // -------------------------------------------------------------------------
     // Type information
     // -------------------------------------------------------------------------
+
+    /// Sets the `_typeinfo` of what `pointer` points at, unless it's NULL, if
+    /// `e` converts a `*void` to a pointer to a reflected type, like
+    /// `let p: ?*Point = malloc(sizeof(Point));`.
+    pub(super) fn stamp_type_info(&mut self, e: &Expression, pointer: &Typed) {
+        let Some(ty) = self.program.type_stamps.get(&e.id).cloned() else {
+            return;
+        };
+        if matches!(pointer.value, Value::Null | Value::Poison) {
+            return;
+        }
+        let stamp = self.label("typeinfo.set");
+        let end = self.label("typeinfo.end");
+        let null = self.temp();
+        self.push(Instruction::ICmp {
+            result: null.clone(),
+            predicate: IntPredicate::Eq,
+            ty: IrType::Ptr,
+            lhs: pointer.value.clone(),
+            rhs: Value::Null,
+        });
+        self.branch_if(Value::Local(null), &end, &stamp);
+        self.start_block(stamp);
+        // `_typeinfo` comes first
+        let info = self.type_info(&ty);
+        self.store(Typed::ptr(info), &pointer.value);
+        self.start_block(end);
+    }
 
     /// The address of the `TypeInfo` describing `ty`, defining it (and what
     /// it refers to) in this module if it isn't yet.

@@ -354,3 +354,73 @@ fn f(a: fn(s32, *u8) -> bool, b: ?fn()) {}
         (optional_type
           (function_type))))
     (block)))
+
+================================================================================
+Compile-time features
+================================================================================
+
+const fn kib(n: usize) -> usize { n * 1024 }
+
+static_assert(kib(1) == 1024, "kib");
+
+#if (os == Os::Linux) {
+    let buffer: u8[kib(4)]{0};
+} #elif (defined(DEBUG)) {
+    fn f() {}
+} #else {
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_item
+    (identifier)
+    (parameters
+      (parameter
+        (identifier)
+        (primitive_type)))
+    (primitive_type)
+    (block
+      (binary_expression
+        (identifier)
+        (integer_literal))))
+  (expression_statement
+    (static_assert_expression
+      (binary_expression
+        (call_expression
+          (identifier)
+          (arguments
+            (integer_literal)))
+        (integer_literal))
+      (string_literal)))
+  (expression_statement
+    (compile_if_expression
+      (parenthesized_expression
+        (binary_expression
+          (identifier)
+          (scoped_identifier
+            (identifier)
+            (identifier))))
+      (block
+        (expression_statement
+          (let_declaration
+            (identifier)
+            (array_type
+              (primitive_type)
+              (call_expression
+                (identifier)
+                (arguments
+                  (integer_literal))))
+            (block
+              (integer_literal)))))
+      (parenthesized_expression
+        (call_expression
+          (identifier)
+          (arguments
+            (identifier))))
+      (block
+        (function_item
+          (identifier)
+          (parameters)
+          (block)))
+      (block))))

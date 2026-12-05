@@ -752,3 +752,38 @@ fn pkld_reports_what_it_cannot_link() {
     assert_eq!(output.status.code(), Some(1));
     assert!(stderr(&output).contains("undefined"), "{}", stderr(&output));
 }
+
+#[test]
+fn defines_choose_what_is_compiled() {
+    let directory = scratch("defines");
+    std::fs::create_dir_all(&directory).unwrap();
+    let source = directory.join("defines.pk");
+    std::fs::write(
+        &source,
+        "#if (defined(DEBUG) && DEBUG) { const LEVEL = 2; } #else { const LEVEL = 1; }\n\
+         static_assert(LEVEL == EXPECTED);\n\
+         fn main() -> s32 { 0 }\n",
+    )
+    .unwrap();
+    let source = source.to_str().unwrap();
+    assert!(
+        pklint(&["-D", "EXPECTED=2", "-D", "DEBUG", source])
+            .status
+            .success()
+    );
+    assert!(
+        pklint(&["-D", "EXPECTED=1", "-D", "DEBUG=false", source])
+            .status
+            .success()
+    );
+    assert!(pklint(&["-D", "EXPECTED=0x1", source]).status.success());
+    assert!(!pklint(&["-D", "EXPECTED=2", source]).status.success());
+
+    let output = pklint(&["-D", "EXPECTED=two", source]);
+    assert!(!output.status.success());
+    assert!(
+        stderr(&output).contains("must be an integer"),
+        "{}",
+        stderr(&output)
+    );
+}

@@ -8,7 +8,8 @@ use std::path::Path;
 
 use super::format;
 use crate::checker::{
-    CheckedProgram, Checker, Resolution, Type, VariantShape, is_primitive, module_members,
+    CheckedProgram, Checker, ConstValue, Resolution, Type, VariantShape, is_primitive,
+    module_members,
 };
 use crate::parser::visit::{Node, walk};
 use crate::parser::{Ast, Expression, ExpressionKind, Parser, PatternKind};
@@ -874,6 +875,11 @@ impl Analysis {
                 } else {
                     ""
                 };
+                // An untyped integer constant is described by its value
+                if let (Type::UntypedInt(_), Some(ConstValue::Int(value))) = (&info.ty, &info.value)
+                {
+                    return format!("{prefix}{keyword} {} = {value}", info.name);
+                }
                 format!(
                     "{prefix}{keyword} {}: {}",
                     info.name,

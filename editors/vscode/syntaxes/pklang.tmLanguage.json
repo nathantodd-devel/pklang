@@ -97,12 +97,16 @@
     "keywords": {
       "patterns": [
         {
+          "name": "keyword.control.directive.pklang",
+          "match": "#\\s*(if|elif|else)\\b"
+        },
+        {
           "name": "keyword.control.pklang",
           "match": "\\b(if|else|switch|case|default|while|loop|do|for|in|return|yield|break|continue)\\b"
         },
         {
           "name": "keyword.operator.cast.pklang",
-          "match": "\\b(as|sizeof|alignof|countof|offsetof|typeinfo)\\b"
+          "match": "\\b(as|sizeof|alignof|countof|offsetof|typeinfo|static_assert)\\b"
         },
         {
           "name": "storage.modifier.iter.pklang",

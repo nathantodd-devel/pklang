@@ -101,6 +101,8 @@ module.exports = grammar({
       seq(
         // `pub` lets other files import it
         optional('pub'),
+        // `const fn` can run at compile time
+        optional('const'),
         'fn',
         field('name', $.identifier),
         field('parameters', $.parameters),
@@ -229,8 +231,9 @@ module.exports = grammar({
         seq('fn', '(', commaSep($._type), ')', optional(seq('->', field('return_type', $._type)))),
       ),
 
+    // The size is `?` or a constant expression: `u8[4]`, `u8[LIMIT * 2]`
     array_type: ($) =>
-      prec.left(seq(field('element', $._type), '[', field('size', choice($.integer_literal, '?')), ']')),
+      prec.left(seq(field('element', $._type), '[', field('size', choice($._expression, '?')), ']')),
 
     // -------------------------------------------------------------------------
     // Expressions
@@ -250,6 +253,7 @@ module.exports = grammar({
         $.layout_expression,
         $.offsetof_expression,
         $.typeinfo_expression,
+        $.static_assert_expression,
         $.parenthesized_expression,
         $.unary_expression,
         $.binary_expression,
@@ -271,6 +275,7 @@ module.exports = grammar({
       choice(
         $.block,
         $.if_expression,
+        $.compile_if_expression,
         $.switch_expression,
         $.while_expression,
         $.loop_expression,
@@ -355,6 +360,16 @@ module.exports = grammar({
     // `typeinfo(T)`: the `*std::reflection::TypeInfo` describing `T`
     typeinfo_expression: ($) => seq('typeinfo', '(', field('type', $._type), ')'),
 
+    // `static_assert(sizeof(Header) == 8, "message")`, checked while compiling
+    static_assert_expression: ($) =>
+      seq(
+        'static_assert',
+        '(',
+        field('condition', $._expression),
+        optional(seq(',', field('message', $.string_literal))),
+        ')',
+      ),
+
     offsetof_expression: ($) =>
       seq(
         'offsetof',
@@ -408,6 +423,25 @@ module.exports = grammar({
           field('condition', $._expression),
           field('consequence', $.block),
           optional(seq('else', field('alternative', choice($.block, $.if_expression)))),
+        ),
+      ),
+
+    // `#if (os == Os::Linux) { ... } #elif (...) { ... } #else { ... }`:
+    // only one block is compiled. At the top level they hold declarations.
+    compile_if_expression: ($) =>
+      prec.right(
+        seq(
+          alias(token(seq('#', /[ \t]*/, 'if')), '#if'),
+          field('condition', $.parenthesized_expression),
+          field('consequence', $.block),
+          repeat(
+            seq(
+              alias(token(seq('#', /[ \t]*/, 'elif')), '#elif'),
+              field('condition', $.parenthesized_expression),
+              field('consequence', $.block),
+            ),
+          ),
+          optional(seq(alias(token(seq('#', /[ \t]*/, 'else')), '#else'), field('alternative', $.block))),
         ),
       ),
 

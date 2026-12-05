@@ -1,0 +1,83 @@
+// Constant expressions, static_assert, #if and const fn
+
+import std::io::printf;
+
+// `HEADER` and `next_power_of_two` are declared further down
+struct Packet {
+    header: u8[HEADER],
+    body: u8[next_power_of_two(HEADER * 3)],
+}
+
+const HEADER = 8;
+const TOTAL = sizeof(Packet);
+const WRAPPED: u8 = 200u8 + 100u8;
+const FLAGS = (1 << 4) | (1 << 2);
+
+enum Size { Small = HEADER, Large = TOTAL * 2 }
+
+const fn next_power_of_two(n: usize) -> usize {
+    let power: usize = 1;
+    while (power < n) {
+        power <<= 1;
+    }
+    power
+}
+
+const fn factorial(n: u64) -> u64 {
+    if (n < 2) { 1 } else { n * factorial(n - 1) }
+}
+
+const fn fib(n: u32) -> u32 {
+    let a: u32 = 0;
+    let b: u32 = 1;
+    for (let i: u32 = 0; i < n; i++) {
+        let next = a + b;
+        a = b;
+        b = next;
+    }
+    return a;
+}
+
+static_assert(TOTAL == 40, "a packet is 8 + 32 bytes");
+static_assert(offsetof(Packet, body) == HEADER);
+static_assert(factorial(10) == 3628800);
+static_assert(WRAPPED == 44u8);
+
+#if (fib(10) == 55) {
+    fn fib_works() -> bool { true }
+} #else {
+    fn fib_works() -> bool { this_is_never_checked() }
+}
+
+#if (os == Os::Other) {
+    const PLATFORM = 0;
+} #elif (arch == Arch::Other) {
+    const PLATFORM = 1;
+} #else {
+    const PLATFORM = 2;
+}
+
+namespace limits {
+    pub const LINES = factorial(4);
+}
+
+fn main() -> s32 {
+    const COLUMNS = 3;
+    let grid: s32[COLUMNS][limits::LINES]{0};
+    static_assert(countof(grid) == 3);
+    printf("%zu %zu %u %d\n", TOTAL, sizeof(grid), WRAPPED, FLAGS);
+    printf("%d %d\n", Size::Small as s32, Size::Large as s32);
+    printf("%u %d %d\n", fib(20), fib_works(), PLATFORM);
+
+    let mode = #if (defined(NOT_GIVEN) && NOT_GIVEN) { 1 } #else { 0 };
+    #if (defined(NOT_GIVEN)) {
+        printf("not reached\n");
+    } #else {
+        printf("mode %d\n", mode);
+    }
+
+    // const fns run at run time too
+    let n: u64 = 5;
+    printf("%llu\n", factorial(n));
+    0
+}

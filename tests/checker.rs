@@ -1816,3 +1816,131 @@ fn reflected_enums_are_not_c_integers() {
     assert!(errors[0].contains("is 'reflect'"), "{errors:?}");
     ok(&format!("{REFLECTED}extern \"C\" fn take(c: *Color);"));
 }
+
+#[test]
+fn constant_expressions() {
+    ok(
+        "struct S { a: u8[N * 2], b: u8[sizeof(u64)] }\nconst N = 4;\nstatic_assert(sizeof(S) == 16);",
+    );
+    ok("enum E { A = 1 << 3, B = A + 1, C }\nstatic_assert(E::C as s32 == 10);");
+    ok(
+        "enum Flags: u8 { Read = 1, Write = Read << 1, All = Read | Write }\nfn f() -> Flags { Flags::All }",
+    );
+    ok("const SMALL: u8 = 200u8 + 100u8;\nstatic_assert(SMALL == 44u8);");
+    ok(
+        "namespace limits { pub const LINES = 3 * 4; }\nconst ALL = limits::LINES + 1;\nstatic_assert(ALL == 13);",
+    );
+    assert_eq!(
+        messages("fn f(n: usize) { let a: u8[n]{0}; }"),
+        ["Expected a constant expression: 'n' isn't a constant; only 'const's can be used here"]
+    );
+    assert_eq!(
+        messages("const A = B;\nconst B = A;"),
+        ["'A' depends on its own value"]
+    );
+    assert_eq!(messages("let a: u8[1 - 2]{0};"), ["Invalid array size -1"]);
+    assert_eq!(
+        messages("let a: u8[1 / 0]{0};"),
+        ["Expected a constant expression: Division by zero"]
+    );
+}
+
+#[test]
+fn static_asserts() {
+    ok("static_assert(true);\nfn f() { static_assert(sizeof(u32) == 4, \"u32\"); }");
+    assert_eq!(
+        messages("const LIMIT = 4;\nstatic_assert(LIMIT < 3);"),
+        ["Static assertion failed: 'LIMIT < 3' is false"]
+    );
+    assert_eq!(
+        messages("static_assert(sizeof(u16) == 4, \"u16 is 4 bytes\");"),
+        ["Static assertion failed: u16 is 4 bytes"]
+    );
+    assert_eq!(
+        messages("static_assert(1);"),
+        ["Expected 'bool', found 'integer'"]
+    );
+}
+
+#[test]
+fn compile_if() {
+    // Only the chosen block is checked
+    ok(
+        "#if (true) { fn f() -> s32 { 1 } } #else { fn f() -> s32 { undefined() } }\nfn g() -> s32 { f() }",
+    );
+    ok(
+        "#if (false) { const A = 1; } #elif (1 + 1 == 2) { const A = 2; } #else { const A = 3; }\nstatic_assert(A == 2);",
+    );
+    ok("fn f() -> s32 { #if (os == Os::Other) { missing() } #else { 1 } }");
+    // `defined` decides without the name, and `&&` doesn't look further
+    ok("#if (defined(DEBUG) && DEBUG) { fn f() { undefined(); } }");
+    assert_eq!(
+        messages("#if (1) { }"),
+        ["Expected 'bool', found 'integer'"]
+    );
+    assert_eq!(
+        messages("fn f(flag: bool) { #if (flag) { } }"),
+        ["Expected a constant expression: 'flag' isn't a constant; only 'const's can be used here"]
+    );
+}
+
+#[test]
+fn const_functions() {
+    ok(
+        "const fn kib(n: usize) -> usize { n * 1024 }\nlet buffer: u8[kib(2)]{0};\nstatic_assert(sizeof(buffer) == 2048);",
+    );
+    ok(
+        "const fn fact(n: u64) -> u64 { if (n < 2) { 1 } else { n * fact(n - 1) } }\nstatic_assert(fact(20) == 2432902008176640000);",
+    );
+    ok(
+        "const fn sum(n: u32) -> u32 { let total: u32 = 0; for (let i: u32 = 1; i <= n; i++) { if (i % 2 == 0) { continue; } total += i; } return total; }\nstatic_assert(sum(9) == 25);",
+    );
+    ok("const fn w() -> u8 { let x: u8 = 250; x += 10; x }\nstatic_assert(w() == 4u8);");
+    // Used before it's declared, and at run time
+    ok(
+        "struct S { a: u8[double(4)] }\nconst fn double(n: usize) -> usize { n * 2 }\nfn f(n: usize) -> usize { double(n) }",
+    );
+    assert_eq!(
+        messages("const fn p(x: *u8) -> s32 { 1 }"),
+        [
+            "'p' is a const fn, so it can only take and return integers, bools and enums without data, not '*u8'"
+        ]
+    );
+    assert_eq!(
+        messages("fn g() -> s32 { 1 }\nconst fn h() -> s32 { g() }"),
+        ["'h' is a const fn, so it can't call 'g', which isn't one"]
+    );
+    assert_eq!(
+        messages("fn g() -> usize { 1 }\nlet a: u8[g()]{0};"),
+        ["Expected a constant expression: 'g' isn't a const fn, so it can't be called here"]
+    );
+    assert_eq!(
+        messages("const fn forever() -> s32 { loop {} 0 }\nstatic_assert(forever() == 0);"),
+        [
+            "Expected a constant expression: It took more than 10000000 steps to work out, in 'forever' on line 1"
+        ]
+    );
+}
+
+#[test]
+fn unused_block_values_return() {
+    // The `1` returns, so `p` isn't NULL after the `if`
+    ok("fn f(p: ?*s32) -> s32 {\nif (p == NULL) { 1 }\n*p\n}");
+    ok(
+        "fn f(n: s32) -> s32 {\nswitch (n) { case (0) { 5 } default { } }\nwhile (n > 0) { if (n == 3) { n } }\n0\n}",
+    );
+    // Nothing to return: a void function, or a call returning nothing
+    ok(
+        "fn g() {}\nfn f(flag: bool) {\nif (flag) { 5 }\n}\nfn h(flag: bool) -> s32 {\nif (flag) { g() }\n0\n}",
+    );
+    // A value used isn't a return
+    ok("fn f(flag: bool) -> s32 {\nlet a = if (flag) { 1 } else { 2 };\na\n}");
+    assert_eq!(
+        messages("fn f(flag: bool) -> *u8 {\nif (flag) { 5 }\nNULL as *u8\n}"),
+        ["Expected '*u8', found 'integer'"]
+    );
+    assert_eq!(
+        messages("fn f(p: ?*s32) -> s32 {\nif (p == NULL) { p; }\n*p\n}"),
+        ["Cannot dereference '?*s32', which may be NULL; check it with '!= NULL' first"]
+    );
+}

@@ -225,7 +225,7 @@ fn hover() {
     assert_eq!(hover("let total", "x +"), Some(code("Point.x: s32")));
     assert_eq!(
         hover("const LIMIT", "LIMIT"),
-        Some(code("const LIMIT: s32"))
+        Some(code("const LIMIT = 10"))
     );
     assert_eq!(
         hover("case Shape::Circle", "Circle"),

@@ -1,0 +1,47 @@
+// exit: 7
+// A block value nothing uses returns it from the function
+import std::io::printf;
+
+fn nothing() {}
+
+fn classify(n: s32) -> s32 {
+    if (n < 0) { -1 }
+    switch (n) {
+        case (0) { 100 }
+        default { nothing() }      // returns nothing: stays a statement
+    }
+    if (n > 50) { 50 } else if (n > 10) { 10 }
+    for (let i: s32 = 0; i < n; i++) {
+        if (i == 3) { i * 1000 }
+    }
+    n
+}
+
+fn first_null(items: (?*s32)[?], count: usize) -> usize {
+    for (let i: usize = 0; i < count; i++) {
+        if (items[i] == NULL) { i }
+    }
+    count
+}
+
+const fn sign(n: s32) -> s32 {
+    if (n < 0) { -1 }
+    if (n == 0) { 0 }
+    1
+}
+static_assert(sign(-5) == -1 && sign(0) == 0 && sign(9) == 1);
+
+fn quiet(flag: bool) {
+    if (flag) { 5 }                // void function: thrown away as before
+}
+
+fn main() -> s32 {
+    quiet(true);
+    printf("%d %d %d %d %d %d\n", classify(-4), classify(0), classify(2), classify(60), classify(20), classify(5));
+    let items: (?*s32)[3]{NULL};
+    let x: s32 = 1;
+    items[0] = &x;
+    printf("%zu\n", first_null(items, 3));
+    if (x == 1) { 7 }
+    0
+}

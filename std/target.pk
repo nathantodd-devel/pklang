@@ -1,0 +1,24 @@
+/// What a program is being compiled for, as `#if` tests it. The built-in
+/// constants `os` and `arch` are the values for this compiler's target, and
+/// `Os` and `Arch` are usable without an import:
+///
+///     #if (os == Os::Linux) { ... }
+namespace std::target {
+    /// An operating system.
+    pub enum Os {
+        Linux,
+        MacOs,
+        Windows,
+        FreeBsd,
+        /// One without a name here
+        Other,
+    }
+
+    /// A processor architecture.
+    pub enum Arch {
+        X86_64,
+        Aarch64,
+        /// One without a name here
+        Other,
+    }
+}

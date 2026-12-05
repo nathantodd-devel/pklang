@@ -40,6 +40,13 @@ pub struct Block {
     pub result: Option<Box<Expression>>,
 }
 
+/// `#if (condition) { block }`, or an `#elif` after it.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct CompileIfBranch {
+    pub condition: Expression,
+    pub block: Block,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Param {
     pub name: String,
@@ -230,6 +237,22 @@ pub enum ExpressionKind {
         typeinfo: TypeInfo,
         field: String,
     },
+    /// `#if (a) { ... } #elif (b) { ... } #else { ... }`: compiles the
+    /// block of the first branch whose constant condition is true, or the
+    /// `#else` block if none is. The others aren't checked or compiled.
+    /// At the top level the blocks hold declarations.
+    CompileIfExpression {
+        branches: Vec<CompileIfBranch>,
+        otherwise: Option<Block>,
+    },
+    /// `static_assert(condition, "message")`: fails to compile unless the
+    /// constant `condition` is true. The message is optional.
+    StaticAssertExpression {
+        condition: Box<Expression>,
+        message: Option<String>,
+        /// The condition as written, for the error without a message
+        text: String,
+    },
     /// `typeinfo(T)`: the `*std::reflection::TypeInfo` describing `T`.
     TypeInfoExpression {
         typeinfo: TypeInfo,
@@ -246,6 +269,10 @@ pub enum ExpressionKind {
     FunctionDeclarationExpression {
         public: bool,
         doc: Option<String>,
+        /// `const fn`: callable in constant expressions, where it runs at
+        /// compile time
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        constant: bool,
         name: String,
         params: Vec<Param>,
         return_type: Option<TypeInfo>,
@@ -422,6 +449,7 @@ impl ExpressionKind {
                 | Self::NamespaceExpression { .. }
                 | Self::BlockExpression { .. }
                 | Self::IfExpression { .. }
+                | Self::CompileIfExpression { .. }
                 | Self::SwitchExpression { .. }
                 | Self::ForExpression { .. }
                 | Self::ForClauseExpression { .. }

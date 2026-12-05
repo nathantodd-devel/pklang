@@ -25,12 +25,25 @@ pub enum TypeInfo {
         params: Vec<TypeInfo>,
         result: Option<Box<TypeInfo>>,
     },
-    /// `T[N]`, `T[?]`, optionally followed by an initializer: `u8[0x40]{0}`
+    /// `T[N]`, `T[?]`, optionally followed by an initializer: `u8[0x40]{0}`.
+    /// A size that isn't a number, like `u8[LIMIT * 2]`, is a constant
+    /// expression in `size_expression`, and `size` is what the checker
+    /// finds it to be.
     ArrayType {
         element: Box<TypeInfo>,
         size: Option<u64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        size_expression: Option<SizeExpression>,
         initializer: Option<Box<Expression>>,
     },
+}
+
+/// An array size written as a constant expression, like `LIMIT * 2`.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct SizeExpression {
+    pub value: Box<Expression>,
+    /// As written, for showing the type
+    pub text: String,
 }
 
 impl fmt::Display for TypeInfo {
@@ -57,12 +70,16 @@ impl fmt::Display for TypeInfo {
                 while let Self::ArrayType {
                     element: inner,
                     size,
+                    size_expression,
                     ..
                 } = element
                 {
-                    match size {
-                        Some(size) => dimensions.push_str(&format!("[{size}]")),
-                        None => dimensions.push_str("[?]"),
+                    match (size_expression, size) {
+                        (Some(expression), _) => {
+                            dimensions.push_str(&format!("[{}]", expression.text));
+                        }
+                        (None, Some(size)) => dimensions.push_str(&format!("[{size}]")),
+                        (None, None) => dimensions.push_str("[?]"),
                     }
                     element = inner;
                 }

@@ -79,6 +79,7 @@ pkcc --stack-protector all examples/hello.pk   # canaries in every function (def
 pkld -o hello hello.o                # link object files, with the standard library
 pkrun --use http examples/http.pk -- https://example.com   # with an optional library
 pklint examples/hello.pk             # report errors without compiling
+pkcc -D DEBUG -D LEVEL=2 app.pk      # defines for #if (see Compile time)
 pkfilt _P3geo6originF                # geo::origin(); with no symbols, filters stdin
 pkemit llvm examples/hello.pk        # print the LLVM IR
 pkemit llvm -O2 examples/hello.pk    # optimized
@@ -205,9 +206,13 @@ block's last expression, if it has no trailing `;`, is the block's value.
 | Loop | `loop { ... }` (repeats until `break`) |
 | Do / do-while | `do { ... }` (runs once) or `do { ... } while (cond);` |
 | Jumps | `return;` `return x;` `break;` `continue;` |
+| Implicit return | `if (p == NULL) { 1 }`: a block's final value that nothing uses returns it from the function (see [below](#implicit-returns)) |
 | Assignment | `x = 1;` and compound forms `+=` `-=` `*=` `/=` `%=` `&=` `\|=` `^=` `<<=` `>>=` |
 | Cast | `x as u8` |
 | Sizes | `sizeof(Point)` `sizeof(buffer)` `alignof(f64)` `countof(buffer)` (elements of a `T[N]`) `offsetof(Point, y)`: `usize` constants, laid out as C does on x86-64. They take a type or a value, whose type is measured without evaluating it; a name that's both is the value |
+| Static assertion | `static_assert(sizeof(Header) == 8, "a header is 8 bytes");`: checked while compiling, anywhere a statement or declaration can go (see [Compile time](#compile-time)) |
+| Conditional compilation | `#if (os == Os::Linux) { ... } #elif (defined(DEBUG)) { ... } #else { ... }`: only the chosen block is compiled (see [Compile time](#compile-time)) |
+| Const fn | `const fn kib(n: usize) -> usize { n * 1024 }`: can also run while compiling, as in `u8[kib(4)]` (see [Compile time](#compile-time)) |
 | Type information | `typeinfo(Point)` `typeinfo(*u8)`: the `*std::reflection::TypeInfo` describing a type (see [Reflection](#reflection)) |
 | Pointer arithmetic | `p + n` `p - n` `p += n` `p++` step by elements of `*T` or `T[?]` (bytes for `*void`, as in GCC); `p - q` is how many elements apart they are, an `s64` |
 | Block | `{ strcat(@, "hi"); @ }`, where `@` is the value being initialized |
@@ -221,7 +226,8 @@ The built-in types are `u8` `u16` `u32` `u64` `usize` `s8` `s16` `s32` `s64`
 iterators (`iter T`, returned by generators) or arrays (`T[N]`, or `T[?]` for
 unknown size). `iter` takes the whole type to its right, so `iter u8[4]` yields
 arrays; write `(iter u8)[4]` for an array of iterators. In a `let`, an array type may
-carry an initializer: `u8[0x40]{0}`. Dimensions read as in C, so `u8[4][8]`
+carry an initializer: `u8[0x40]{0}`. An array's size can be any
+[constant expression](#compile-time): `u8[HEADER + 4]`, `u8[kib(4)]`. Dimensions read as in C, so `u8[4][8]`
 is a 4×8 array: 4 elements, each a `u8[8]`. `*u8[4]` is an array of four
 pointers; write `*(u8[4])` for a pointer to an array.
 
@@ -303,6 +309,32 @@ clause, then the body, then the step; `continue` jumps to the step. The fourth
 clause must be a `let`, and its variable is visible in the body only. It's
 meant for containers with their own length and accessor functions, without
 needing a generator.
+
+### Implicit returns
+
+A block's final value, written without a `;`, is the block's value. When
+nothing uses it, because the block belongs to an `if` used as a statement, a
+`switch` case, a loop body or a plain `{ ... }`, it returns from the function
+instead:
+
+```
+fn main() -> s32 {
+    let s = String_new(text, strlen(text));
+    if (s == NULL) {
+        fprintf(stderr, "out of memory\n");
+        1                        // return 1;
+    }
+    String_print(s);             // s isn't NULL here
+    0
+}
+```
+
+This applies to every value, calls included: in a function returning `s32`,
+`if (verbose) { printf("hi\n") }` returns `printf`'s result, so end it with
+a `;` to carry on. A value that's used isn't returned (`let a = if (c) { 1 }
+else { 2 };`), and neither is a call to a function returning nothing. In a
+function returning nothing, and in generators, a final value that nothing
+uses is thrown away.
 
 ### Function pointers
 
@@ -400,13 +432,107 @@ extern "C" let optind: s32; // getopt's
 fprintf(stdout, "%d\n", optind);
 ```
 
+## Compile time
+
+Some code runs while compiling, as constant expressions do in C, but further.
+
+**Constant expressions.** Array sizes, enum values, `static_assert`
+conditions and `#if` conditions must be constant. A constant expression can
+use literals, `const`s set to constant expressions, enum variants, `sizeof`,
+`alignof`, `countof` and `offsetof`, casts, arithmetic, comparisons, `!`,
+`&&`, `||`, bitwise operators and shifts, and calls to `const fn`s:
+
+```
+struct Packet {
+    header: u8[HEADER],      // declared below, which is fine
+    body: u8[HEADER * 4],
+}
+const HEADER = 8;
+const TOTAL = sizeof(Packet);   // 40
+enum Flags: u8 { Read = 1, Write = Read << 1, All = Read | Write }
+```
+
+Arithmetic wraps at the width of its type, as at run time: `200u8 + 100u8`
+is `44`. A `const` set to an integer without a type stays untyped, like a
+literal, so `HEADER` fits a `u8`, an `s64` or a `usize` alike. As in C, an
+enum's values can use the variants before it by name. Top-level `const`s
+can be used above where they're declared, and a cycle (`const A = B; const B
+= A;`) is an error. A `const` can still hold a value only known at run time
+(`const start = clock();`); it just can't be used where a constant is needed.
+Floats aren't constant expressions.
+
+**`static_assert(condition, "message")`** fails the build with the message
+if the condition is false. Without a message it shows the condition:
+`Static assertion failed: 'sizeof(Header) == 8' is false`.
+
+**`#if`** compiles one block and skips the rest, which aren't checked at
+all, so they can call functions that only exist on another system:
+
+```
+#if (os == Os::Windows) {
+    extern "C" fn _getpid() -> s32;
+    fn pid() -> s32 { _getpid() }
+} #else {
+    import std::process::getpid;
+    fn pid() -> s32 { getpid() }
+}
+```
+
+`#elif` and `#else` are optional. At the top level or in a namespace the
+blocks hold declarations, which become the file's. Inside a function a `#if`
+is a block like any other, and has a value: `let level = #if (defined(DEBUG))
+{ 2 } #else { 0 };`. Conditions can use:
+
+- `os`, a `std::target::Os` (`Linux`, `MacOs`, `Windows`, `FreeBsd` or
+  `Other`), and `arch`, a `std::target::Arch` (`X86_64`, `Aarch64` or
+  `Other`). `Os` and `Arch` need no import.
+- Defines given on the command line: `-D DEBUG` defines `DEBUG` as `true`,
+  and `-D LEVEL=2`, `-D BUFFER=0x400` or `-D TRACE=false` as an integer or
+  `bool`. Every tool that reads programs takes `-D`.
+- `defined(NAME)`, whether `NAME` was given with `-D`. `&&` and `||` don't
+  look at their right side if the left decides, so `defined(DEBUG) &&
+  DEBUG` works without `-D DEBUG`.
+- Any other constant expression, including `const`s and `const fn` calls.
+
+A top-level `#if` is decided where it is, so its condition can only use the
+`const`s and `const fn`s declared above it (and those in other `#if`s
+above it), unlike other constant expressions.
+
+**`const fn`** marks a function that can also run while compiling, when it's
+called in a constant expression. It's an ordinary function at run time.
+
+```
+const fn next_power_of_two(n: usize) -> usize {
+    let power: usize = 1;
+    while (power < n) {
+        power <<= 1;
+    }
+    power
+}
+
+let table: u8[next_power_of_two(100)]{0};   // 128 bytes
+```
+
+Its parameters and result must be integers, `bool`s or enums without data,
+and it can only call other `const fn`s. While compiling it can use `let`,
+assignment, `++`, `if`, `while`, `loop`, `do`, C-style `for`, `break`,
+`continue`, `return` and recursion; `switch` and `for ... in` only work at
+run time. A call that takes more than ten million steps, or recurses more
+than about a hundred deep, is an error rather than a hang, and so is
+dividing by zero, with the line it happened on. Only the `const fn`s of the
+file being compiled, and of its `#if` blocks, can run while compiling, not
+those imported from other files.
+
 ## Reflection
 
 `reflect` in front of a `struct`, `enum` or `extern "C" struct` makes its
 values carry their type. Every value starts with a hidden first field,
 `_typeinfo`, pointing at the `std::reflection::TypeInfo` that describes the
 type. It's set whenever a value is built, by a struct literal or a variant,
-and it can be read but not assigned. The declared fields follow it, so
+and whenever a `*void` becomes a pointer to a reflected type, implicitly or
+with `as`: `let p: ?*Point = malloc(sizeof(Point));` sets `p._typeinfo`
+(unless `malloc` returned NULL), so memory from C has one too. It can be
+read but not assigned. The declared fields follow it, so
 `offsetof(Point, x)` is 8:
 
 ```rust
@@ -655,6 +781,7 @@ namespace std::mem {
 | `std::math` | `math.h`, each with an `f32` version ending in `f`, and `abs`, `rand` |
 | `std::process` | `exit`, `abort`, `system`, `getenv`, `getpid`, `fork`… |
 | `std::time` | `time`, `clock`, `sleep`, `usleep` |
+| `std::target` | `Os` and `Arch`, the types of the `os` and `arch` [constants](#compile-time) |
 | `std::reflection` | `TypeInfo` and the rest of the [type descriptions](#reflection), and `demangle`, which reads [symbol names](#code-generation) |
 
 **Every file sees all of it**, as a prelude: `std::mem::malloc(16)` needs no

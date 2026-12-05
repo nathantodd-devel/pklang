@@ -40,6 +40,10 @@
         "named": true
       },
       {
+        "type": "compile_if_expression",
+        "named": true
+      },
+      {
         "type": "continue_expression",
         "named": true
       },
@@ -109,6 +113,10 @@
       },
       {
         "type": "scoped_identifier",
+        "named": true
+      },
+      {
+        "type": "static_assert_expression",
         "named": true
       },
       {
@@ -225,7 +233,7 @@
             "named": false
           },
           {
-            "type": "integer_literal",
+            "type": "_expression",
             "named": true
           }
         ]
@@ -574,6 +582,42 @@
           "named": true
         }
       ]
+    }
+  },
+  {
+    "type": "compile_if_expression",
+    "named": true,
+    "fields": {
+      "alternative": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "block",
+            "named": true
+          }
+        ]
+      },
+      "condition": {
+        "multiple": true,
+        "required": true,
+        "types": [
+          {
+            "type": "parenthesized_expression",
+            "named": true
+          }
+        ]
+      },
+      "consequence": {
+        "multiple": true,
+        "required": true,
+        "types": [
+          {
+            "type": "block",
+            "named": true
+          }
+        ]
+      }
     }
   },
   {
@@ -1714,6 +1758,32 @@
     }
   },
   {
+    "type": "static_assert_expression",
+    "named": true,
+    "fields": {
+      "condition": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "_expression",
+            "named": true
+          }
+        ]
+      },
+      "message": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "string_literal",
+            "named": true
+          }
+        ]
+      }
+    }
+  },
+  {
     "type": "string_literal",
     "named": true,
     "fields": {},
@@ -2043,6 +2113,18 @@
     "named": false
   },
   {
+    "type": "#elif",
+    "named": false
+  },
+  {
+    "type": "#else",
+    "named": false
+  },
+  {
+    "type": "#if",
+    "named": false
+  },
+  {
     "type": "%",
     "named": false
   },
@@ -2369,6 +2451,10 @@
   },
   {
     "type": "sizeof",
+    "named": false
+  },
+  {
+    "type": "static_assert",
     "named": false
   },
   {

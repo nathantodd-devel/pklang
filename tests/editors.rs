@@ -64,7 +64,7 @@ fn textmate_grammar_knows_every_keyword_and_type() {
     assert_eq!(grammar["scopeName"], "source.pklang");
 
     let words = |text: &str| -> Vec<String> {
-        text.split(|c: char| !c.is_ascii_alphanumeric())
+        text.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
             .map(str::to_owned)
             .collect()
     };

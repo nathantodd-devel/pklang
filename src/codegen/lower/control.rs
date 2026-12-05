@@ -12,6 +12,10 @@ impl<'a> Lowerer<'a> {
             self.expr(statement, None);
         }
         let result = block.result.as_deref()?;
+        if self.program.implicit_returns.contains(&result.id) {
+            self.lower_return(Some(result));
+            return None;
+        }
         match want {
             Some(want) if !matches!(want, Type::Void | Type::Never | Type::Unknown) => {
                 Some(self.expr_as(result, want))

@@ -347,7 +347,11 @@ impl<'a> Lowerer<'a> {
                 self.function_ids.insert(function.declaration, id);
             }
             let is_main = function.name == "main" && function.path.is_empty();
-            let top_level = !imported && ast.iter().any(|item| item.id == function.declaration);
+            let top_level = !imported
+                && program
+                    .active_items(ast)
+                    .iter()
+                    .any(|item| item.id == function.declaration);
             let name = if let Some(c_name) = &function.c_name {
                 c_name.clone()
             } else if is_main && top_level {
@@ -390,6 +394,21 @@ impl<'a> Lowerer<'a> {
                     typeinfo, value, ..
                 } => self.lower_global(item, typeinfo.as_ref(), value.as_deref()),
                 ExpressionKind::NamespaceExpression { items, .. } => self.lower_items(items),
+                // The chosen block's declarations
+                ExpressionKind::CompileIfExpression {
+                    branches,
+                    otherwise,
+                } => {
+                    if let Some(block) =
+                        self.program
+                            .chosen_block(item.id, branches, otherwise.as_ref())
+                    {
+                        self.lower_items(&block.body);
+                        if let Some(result) = &block.result {
+                            self.lower_items(std::slice::from_ref(result));
+                        }
+                    }
+                }
                 _ => {}
             }
         }

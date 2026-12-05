@@ -71,7 +71,8 @@
 ["if" "else" "switch" "case" "default"] @keyword.control.conditional
 ["while" "loop" "do" "for" "in" (break_expression) (continue_expression)] @keyword.control.repeat
 ["return" "yield"] @keyword.control.return
-["as" "iter" "sizeof" "alignof" "countof" "offsetof" "typeinfo"] @keyword.operator
+["as" "iter" "sizeof" "alignof" "countof" "offsetof" "typeinfo" "static_assert"] @keyword.operator
+["#if" "#elif" "#else"] @keyword.directive
 
 ; Operators and punctuation
 

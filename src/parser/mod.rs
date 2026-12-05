@@ -405,7 +405,16 @@ impl Parser {
     /// Like `parse_expression`, but a leading block-like construct is not
     /// continued as an operand, so `if (a) {} *p = 1;` is two statements.
     fn parse_statement(&mut self) -> ParseResult<Expression> {
+        let const_fn = self.peek_keyword() == Some(Keyword::Const)
+            && matches!(
+                self.tokens.get(self.position + 1).map(|token| &token.kind),
+                Some(TokenKind::Keyword {
+                    keyword: Keyword::Fn
+                })
+            );
         let block_like = self.check(Punctuation::LBrace)
+            || self.check(Punctuation::Hash)
+            || const_fn
             || matches!(
                 self.peek_keyword(),
                 Some(
@@ -744,6 +753,9 @@ impl Parser {
             } => ExpressionKind::BlockExpression {
                 block: self.parse_block()?,
             },
+            TokenKind::Punctuation {
+                symbol: Punctuation::Hash,
+            } => self.parse_compile_if()?,
             TokenKind::Keyword { keyword } => {
                 self.position += 1;
                 match keyword {
@@ -754,7 +766,7 @@ impl Parser {
                     Keyword::Fn => self.parse_function()?,
                     Keyword::Extern => self.parse_extern()?,
                     Keyword::Let => self.parse_let(false)?,
-                    Keyword::Const => self.parse_let(true)?,
+                    Keyword::Const => self.parse_const()?,
                     Keyword::Struct => self.parse_struct()?,
                     Keyword::Enum => self.parse_enum()?,
                     Keyword::If => self.parse_if()?,
@@ -786,6 +798,7 @@ impl Parser {
                         self.expect(Punctuation::RParen)?;
                         ExpressionKind::TypeInfoExpression { typeinfo }
                     }
+                    Keyword::StaticAssert => self.parse_static_assert()?,
                     Keyword::Yield => ExpressionKind::YieldExpression {
                         value: Box::new(self.parse_expression()?),
                     },
@@ -903,6 +916,77 @@ impl Parser {
         })
     }
 
+    /// `#if (a) { ... }`, then any `#elif (b) { ... }` and an optional
+    /// `#else { ... }`.
+    fn parse_compile_if(&mut self) -> ParseResult<ExpressionKind> {
+        self.expect(Punctuation::Hash)?;
+        if !self.eat_keyword(Keyword::If) {
+            return Err(self.unexpected("'if' after '#'"));
+        }
+        let mut branches = vec![self.parse_compile_if_branch()?];
+        let mut otherwise = None;
+        while self.check(Punctuation::Hash) {
+            let next = self.tokens.get(self.position + 1).map(|token| &token.kind);
+            match next {
+                Some(TokenKind::Identifier { name }) if name == "elif" => {
+                    self.position += 2;
+                    branches.push(self.parse_compile_if_branch()?);
+                }
+                Some(TokenKind::Keyword {
+                    keyword: Keyword::Else,
+                }) => {
+                    self.position += 2;
+                    otherwise = Some(self.parse_block()?);
+                    break;
+                }
+                // Another `#if`
+                _ => break,
+            }
+        }
+        Ok(ExpressionKind::CompileIfExpression {
+            branches,
+            otherwise,
+        })
+    }
+
+    /// `(condition) { block }` after `#if` or `#elif`.
+    fn parse_compile_if_branch(&mut self) -> ParseResult<CompileIfBranch> {
+        self.expect(Punctuation::LParen)?;
+        let condition = self.with_struct_literals(true, Self::parse_expression)?;
+        self.expect(Punctuation::RParen)?;
+        let block = self.parse_block()?;
+        Ok(CompileIfBranch { condition, block })
+    }
+
+    /// `(condition)` or `(condition, "message")` after `static_assert`.
+    fn parse_static_assert(&mut self) -> ParseResult<ExpressionKind> {
+        self.expect(Punctuation::LParen)?;
+        let start = self.position;
+        let condition = Box::new(self.with_struct_literals(true, Self::parse_expression)?);
+        let text = source_text(&self.tokens[start..self.position]);
+        let message = if self.eat(Punctuation::Comma) {
+            match self.peek_token() {
+                Some(Token {
+                    kind: TokenKind::StringLiteral { value },
+                    ..
+                }) => {
+                    let value = value.clone();
+                    self.position += 1;
+                    Some(value)
+                }
+                _ => return Err(self.unexpected("a message string")),
+            }
+        } else {
+            None
+        };
+        self.expect(Punctuation::RParen)?;
+        Ok(ExpressionKind::StaticAssertExpression {
+            condition,
+            message,
+            text,
+        })
+    }
+
     /// `pub` followed by a `fn`, `let`, `const`, `struct` or `enum`.
     fn parse_public(&mut self) -> ParseResult<ExpressionKind> {
         let mut kind = match self.peek_keyword() {
@@ -920,7 +1004,7 @@ impl Parser {
             }
             Some(Keyword::Const) => {
                 self.position += 1;
-                self.parse_let(true)?
+                self.parse_const()?
             }
             Some(Keyword::Struct) => {
                 self.position += 1;
@@ -1005,6 +1089,7 @@ impl Parser {
         Ok(ExpressionKind::FunctionDeclarationExpression {
             public: false,
             doc: None,
+            constant: false,
             name,
             params,
             return_type,
@@ -1089,6 +1174,19 @@ impl Parser {
     }
 
     /// `let name: T = value`, with both the type and value optional.
+    /// After `const`: a constant, or with `fn` a function that can run at
+    /// compile time.
+    fn parse_const(&mut self) -> ParseResult<ExpressionKind> {
+        if !self.eat_keyword(Keyword::Fn) {
+            return self.parse_let(true);
+        }
+        let mut function = self.parse_function()?;
+        if let ExpressionKind::FunctionDeclarationExpression { constant, .. } = &mut function {
+            *constant = true;
+        }
+        Ok(function)
+    }
+
     fn parse_let(&mut self, constant: bool) -> ParseResult<ExpressionKind> {
         let name = self.expect_identifier()?;
 
@@ -1497,10 +1595,11 @@ impl Parser {
             self.expect(Punctuation::RBracket)?;
         }
 
-        for size in sizes.into_iter().rev() {
+        for (size, size_expression) in sizes.into_iter().rev() {
             typeinfo = TypeInfo::ArrayType {
                 element: Box::new(typeinfo),
                 size,
+                size_expression,
                 initializer: None,
             };
         }
@@ -1574,16 +1673,36 @@ impl Parser {
         })
     }
 
-    /// `?` (unknown size) or an integer literal.
-    fn parse_array_size(&mut self) -> ParseResult<Option<u64>> {
+    /// `?` (unknown size), an integer literal, or a constant expression,
+    /// like `LIMIT * 2`, which the checker evaluates.
+    fn parse_array_size(&mut self) -> ParseResult<(Option<u64>, Option<SizeExpression>)> {
         if self.eat(Punctuation::Question) {
-            return Ok(None);
+            return Ok((None, None));
         }
 
         let Some(token) = self.peek_token() else {
             return Err(self.unexpected("array size"));
         };
 
+        let literal = matches!(token.kind, TokenKind::IntegerLiteral { .. })
+            && matches!(
+                self.tokens.get(self.position + 1).map(|token| &token.kind),
+                Some(TokenKind::Punctuation {
+                    symbol: Punctuation::RBracket
+                })
+            );
+        if !literal {
+            let start = self.position;
+            let value = self.with_struct_literals(false, Self::parse_expression)?;
+            let text = source_text(&self.tokens[start..self.position]);
+            return Ok((
+                None,
+                Some(SizeExpression {
+                    value: Box::new(value),
+                    text,
+                }),
+            ));
+        }
         let TokenKind::IntegerLiteral { value, .. } = &token.kind else {
             return Err(self.unexpected("array size"));
         };
@@ -1598,6 +1717,61 @@ impl Parser {
         };
 
         self.position += 1;
-        Ok(Some(size))
+        Ok((Some(size), None))
     }
+}
+
+/// Tokens as source text, spaced as usually written: `LIMIT * 2`,
+/// `sizeof(Point)`, `-geo::SIZE`.
+fn source_text(tokens: &[Token]) -> String {
+    let punctuation = |token: &Token| match token.kind {
+        TokenKind::Punctuation { symbol } => Some(symbol),
+        _ => None,
+    };
+    let mut text = String::new();
+    for (index, token) in tokens.iter().enumerate() {
+        let Some(previous) = index.checked_sub(1).map(|index| &tokens[index]) else {
+            text.push_str(&token.raw);
+            continue;
+        };
+        // An operand ends at a name, literal, `)` or `]`
+        let ends_operand = |token: &Token| {
+            !matches!(
+                punctuation(token),
+                Some(symbol) if symbol != Punctuation::RParen && symbol != Punctuation::RBracket
+            )
+        };
+        let unary = matches!(
+            punctuation(previous),
+            Some(Punctuation::SubNeg | Punctuation::Not)
+        ) && index
+            .checked_sub(2)
+            .is_none_or(|before| !ends_operand(&tokens[before]));
+        let no_space_after = unary
+            || matches!(
+                punctuation(previous),
+                Some(
+                    Punctuation::LParen
+                        | Punctuation::LBracket
+                        | Punctuation::Namespace
+                        | Punctuation::Dot
+                )
+            );
+        let no_space_before = match punctuation(token) {
+            Some(Punctuation::LParen | Punctuation::LBracket) => ends_operand(previous),
+            Some(
+                Punctuation::RParen
+                | Punctuation::RBracket
+                | Punctuation::Comma
+                | Punctuation::Namespace
+                | Punctuation::Dot,
+            ) => true,
+            _ => false,
+        };
+        if !no_space_after && !no_space_before {
+            text.push(' ');
+        }
+        text.push_str(&token.raw);
+    }
+    text
 }

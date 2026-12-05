@@ -5,7 +5,7 @@ use num_bigint::{BigInt, BigUint};
 
 use super::layout;
 use super::{EnumLayout, Lowerer, array_initializer, int_bits, wrap_int};
-use crate::checker::{IntType, PointerArithmetic, Resolution, Type};
+use crate::checker::{ConstValue, IntType, PointerArithmetic, Resolution, Type};
 use crate::codegen::ir::{
     BinaryOp, CastOp, FloatPredicate, Instruction, IntPredicate, IrType, Typed, Value,
 };
@@ -84,7 +84,14 @@ impl<'a> Lowerer<'a> {
         }
 
         match self.expr(e, Some(want)) {
-            Some(value) => self.convert(value, &from, want),
+            Some(value) => {
+                let value = self.convert(value, &from, want);
+                // A cast sets it itself
+                if !matches!(e.kind, ExpressionKind::CastExpression { .. }) {
+                    self.stamp_type_info(e, &value);
+                }
+                value
+            }
             None => Typed::new(self.ir_type(want), Value::Poison),
         }
     }
@@ -138,12 +145,21 @@ impl<'a> Lowerer<'a> {
     }
 
     fn expr_at(&mut self, e: &'a Expression, hint: Option<&Type>) -> Option<Typed> {
+        // Worked out by the checker, like `defined(DEBUG)` or a `const`'s
+        // `LIMIT * 2`
+        if let Some(value) = self.program.constant_values.get(&e.id) {
+            let ty = self.natural(e, hint);
+            if let Some(constant) = self.typed_constant(value, &ty) {
+                return Some(constant);
+            }
+        }
         match &e.kind {
             ExpressionKind::ImportExpression { .. }
             | ExpressionKind::StructDeclarationExpression { .. }
             | ExpressionKind::EnumDeclarationExpression { .. }
             | ExpressionKind::NamespaceExpression { .. }
             | ExpressionKind::ExternFunctionDeclarationExpression { .. }
+            | ExpressionKind::StaticAssertExpression { .. }
             | ExpressionKind::TypeExpression { .. } => None,
             ExpressionKind::FunctionDeclarationExpression { .. } => {
                 self.pending.push(e);
@@ -178,6 +194,14 @@ impl<'a> Lowerer<'a> {
                         Some(self.variant_value(enum_id, index, None))
                     }
                     Some(&Resolution::Function(id)) => Some(Typed::ptr(self.function_value(id))),
+                    // A `const` with a constant value is that value, which
+                    // the built-in ones like `os` have no storage for
+                    Some(&Resolution::Variable(id))
+                        if let Some(value) = &self.program.variables[id].value =>
+                    {
+                        let ty = self.natural(e, hint);
+                        self.typed_constant(value, &ty)
+                    }
                     _ => {
                         let ptr = self.place(e);
                         let ty = self.natural(e, None);
@@ -211,6 +235,16 @@ impl<'a> Lowerer<'a> {
                 let ty = self.natural(e, hint);
                 self.lower_block(block, Some(&ty))
             }
+            ExpressionKind::CompileIfExpression {
+                branches,
+                otherwise,
+            } => {
+                let block = self
+                    .program
+                    .chosen_block(e.id, branches, otherwise.as_ref())?;
+                let ty = self.natural(e, hint);
+                self.lower_block(block, Some(&ty))
+            }
             ExpressionKind::AssignmentExpression {
                 operator,
                 target,
@@ -227,7 +261,9 @@ impl<'a> Lowerer<'a> {
                 let to = self.natural(e, None);
                 let from = self.natural(value, Some(&to));
                 let lowered = self.expr(value, Some(&to))?;
-                Some(self.cast_value(lowered, &from, &to))
+                let cast = self.cast_value(lowered, &from, &to);
+                self.stamp_type_info(e, &cast);
+                Some(cast)
             }
             ExpressionKind::BinaryExpression {
                 operator,
@@ -1092,10 +1128,31 @@ impl<'a> Lowerer<'a> {
     // Constants
     // -------------------------------------------------------------------------
 
+    /// A value the checker worked out, as a constant of type `ty`.
+    fn typed_constant(&self, value: &ConstValue, ty: &Type) -> Option<Typed> {
+        match (value, self.ir_type(ty)) {
+            (ConstValue::Bool(value), _) if *ty == Type::Bool => Some(Typed::bool(*value)),
+            (ConstValue::Int(value), IrType::Int(bits)) => {
+                Some(Typed::int(IrType::Int(bits), wrap_int(value, bits)))
+            }
+            _ => None,
+        }
+    }
+
     /// `e` as a constant of type `ty`, if it is one: literals, negated
     /// literals, strings, functions, field-less variants, and struct literals of
     /// constants.
     pub(super) fn constant(&mut self, e: &'a Expression, ty: &Type) -> Option<Value> {
+        // The checker worked out its value, like a `const`'s `LIMIT * 2`
+        match (self.program.constant_values.get(&e.id), self.ir_type(ty)) {
+            (Some(ConstValue::Int(value)), IrType::Int(bits)) => {
+                return Some(Value::Int(wrap_int(value, bits)));
+            }
+            (Some(ConstValue::Bool(value)), IrType::Int(_)) => {
+                return Some(Value::Int(i128::from(*value)));
+            }
+            _ => {}
+        }
         match &e.kind {
             ExpressionKind::IntegerLiteralExpression { value, .. } => {
                 let natural = self.natural(e, Some(ty));

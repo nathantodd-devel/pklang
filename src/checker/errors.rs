@@ -189,6 +189,27 @@ pub enum CheckErrorKind {
     },
     InvalidVariadicArgument(String),
     NotConstant,
+    /// Something that must be a constant expression isn't; the reason says
+    /// which part.
+    NotConstantExpression(String),
+    /// An array size that's negative or too big.
+    InvalidArraySize(String),
+    /// A constant, or a type measured in one, whose value needs itself.
+    DependsOnItself(String),
+    /// A `const fn` taking or returning something that isn't an integer,
+    /// `bool` or field-less enum.
+    ConstFunctionType {
+        function: String,
+        ty: String,
+    },
+    /// A `const fn` calling a function that isn't one.
+    ConstFunctionCall {
+        function: String,
+        callee: String,
+    },
+    /// A `static_assert` whose condition is false, with its message or the
+    /// condition as written.
+    StaticAssertFailed(String),
     /// A constant pattern matched against a value that can't be compared,
     /// like an array.
     UnmatchableValue(String),
@@ -418,6 +439,21 @@ impl fmt::Display for CheckErrorKind {
                 "'{function}' must return '{return_type}' on every path"
             ),
             Self::NotConstant => f.write_str("Enum values must be constant integers"),
+            Self::NotConstantExpression(reason) => {
+                write!(f, "Expected a constant expression: {reason}")
+            }
+            Self::InvalidArraySize(size) => write!(f, "Invalid array size {size}"),
+            Self::DependsOnItself(name) => write!(f, "'{name}' depends on its own value"),
+            Self::StaticAssertFailed(message) => write!(f, "Static assertion failed: {message}"),
+            Self::ConstFunctionType { function, ty } => write!(
+                f,
+                "'{function}' is a const fn, so it can only take and return integers, bools \
+                 and enums without data, not '{ty}'"
+            ),
+            Self::ConstFunctionCall { function, callee } => write!(
+                f,
+                "'{function}' is a const fn, so it can't call '{callee}', which isn't one"
+            ),
             Self::InvalidVariadicArgument(found) => {
                 write!(f, "Cannot pass a '{found}' as an extra argument to a C function")
             }

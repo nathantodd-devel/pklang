@@ -360,6 +360,7 @@ impl Checker {
         self.program.functions.push(FunctionDef {
             name: definition.name.clone(),
             path: definition.path.clone(),
+            constant: definition.constant,
             module: Some(key.1),
             public: true,
             position: definition.position,
@@ -393,6 +394,7 @@ impl Checker {
             module: Some(key.1),
             public: true,
             c_name: info.c_name.clone(),
+            value: info.value.clone(),
         });
         local
     }
