@@ -32,10 +32,24 @@ pub fn link_objects(
     optimization: u8,
 ) -> Result<(), CodegenError> {
     let mut options = options.to_vec();
+    options.extend(dead_code_options().iter().map(|&option| option.to_owned()));
     for link in &crate::modules::prelude().links {
         options.push(link_option(link));
     }
     link(objects, modules, &options, output, optimization)
+}
+
+/// Tells the linker to drop code and data nothing reaches from `main`, like
+/// the standard library's functions a program doesn't call. Each function
+/// and global is in a section of its own on ELF, so it can.
+fn dead_code_options() -> &'static [&'static str] {
+    if cfg!(target_os = "linux") {
+        &["-Wl,--gc-sections"]
+    } else if cfg!(target_vendor = "apple") {
+        &["-Wl,-dead_strip"]
+    } else {
+        &[]
+    }
 }
 
 /// How to tell the C compiler to link `library`. Distributions put the
@@ -91,6 +105,31 @@ pub fn assembly(module: &Module, optimization: u8) -> Result<String, CodegenErro
     let output = scratch.0.join("output.s");
     let mut command = Command::new("clang");
     command.arg("-S").arg("-x").arg("ir").args(&sources);
+    run_clang(command, &output, optimization)?;
+    Ok(std::fs::read_to_string(output)?)
+}
+
+/// The LLVM IR after LLVM's passes at `optimization`, as `.ll` text: what
+/// `build_object` generates machine code from.
+#[cfg(feature = "inkwell")]
+pub fn llvm(module: &Module, optimization: u8) -> Result<String, CodegenError> {
+    super::inkwell::InkwellBackend { optimization }.ir(module)
+}
+
+/// The LLVM IR after LLVM's passes at `optimization`, as `.ll` text: what
+/// `build_object` generates machine code from.
+#[cfg(not(feature = "inkwell"))]
+pub fn llvm(module: &Module, optimization: u8) -> Result<String, CodegenError> {
+    let scratch = Scratch::new()?;
+    let sources = write_sources(&scratch, &[module])?;
+    let output = scratch.0.join("output.ll");
+    let mut command = Command::new("clang");
+    command
+        .arg("-S")
+        .arg("-emit-llvm")
+        .arg("-x")
+        .arg("ir")
+        .args(&sources);
     run_clang(command, &output, optimization)?;
     Ok(std::fs::read_to_string(output)?)
 }
@@ -209,6 +248,10 @@ fn run_clang(mut command: Command, output: &Path, optimization: u8) -> Result<()
         .arg("-o")
         .arg(output)
         .arg(format!("-O{optimization}"))
+        // A section per function and global, as the inkwell backend makes,
+        // for `dead_code_options`
+        .arg("-ffunction-sections")
+        .arg("-fdata-sections")
         // The module has no target triple, so clang supplies the host's
         .arg("-Wno-override-module");
     run(

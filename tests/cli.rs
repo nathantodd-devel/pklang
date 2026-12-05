@@ -197,14 +197,19 @@ fn emit_asm_matches_what_pkcc_compiles() {
             let compiled = path(&format!("{name}-pkcc.o"));
             let output = pkcc(&["-c", level, &path(file), "-o", &compiled]);
             assert!(output.status.success(), "{}", stderr(&output));
+            // Every function is in a `.text.<name>` section of its own
             let text = |object: &str| {
                 let output = Command::new("objdump")
-                    .args(["-s", "-j", ".text", object])
+                    .args(["-d", object])
                     .output()
                     .unwrap();
                 assert!(output.status.success(), "{}", stderr(&output));
                 // Past the line naming the file
-                stdout(&output).split_once("Contents").unwrap().1.to_owned()
+                stdout(&output)
+                    .split_once("Disassembly")
+                    .unwrap()
+                    .1
+                    .to_owned()
             };
             assert_eq!(text(&object), text(&compiled), "{file} {level}");
         }
@@ -213,6 +218,38 @@ fn emit_asm_matches_what_pkcc_compiles() {
         assert!(linked.status.success(), "{}", stderr(&linked));
         let output = Command::new(&program).output().unwrap();
         assert_eq!(stdout(&output), "4 6\n");
+    }
+}
+
+/// The linker drops functions and globals nothing reaches from `main`, even
+/// public ones, and the standard library's.
+#[test]
+#[cfg(target_os = "linux")]
+fn executables_leave_out_unused_code() {
+    let source = write_program(
+        "shake.pk",
+        "import std::io::printf;\n\
+         pub let spare: u32 = 5;\n\
+         pub fn unused() -> s32 { 7 }\n\
+         pub fn used() -> s32 { 6 }\n\
+         fn main() -> s32 {\n    printf(\"%d\\n\", used());\n    0\n}\n",
+    );
+    for level in ["-O0", "-O2"] {
+        let program = scratch("shake");
+        let program = program.to_str().unwrap();
+        let output = pkcc(&[level, &source, "-o", program]);
+        assert!(output.status.success(), "{}", stderr(&output));
+        assert_eq!(stdout(&Command::new(program).output().unwrap()), "6\n");
+
+        let symbols = stdout(&Command::new("nm").arg(program).output().unwrap());
+        let has = |name: &str| symbols.lines().any(|line| line.contains(name));
+        assert!(!has("6unusedF"), "{level}: {symbols}");
+        assert!(!has("5spare"), "{level}: {symbols}");
+        assert!(!has("demangle"), "{level}: {symbols}");
+        if level == "-O0" {
+            // At -O2 it's inlined
+            assert!(has("4usedF"), "{level}: {symbols}");
+        }
     }
 }
 

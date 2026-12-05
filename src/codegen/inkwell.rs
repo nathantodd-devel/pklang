@@ -23,6 +23,7 @@ use inkwell::targets::{
     CodeModel, FileType, InitializationConfig, RelocMode, Target, TargetMachine,
 };
 use inkwell::types::{AsTypeRef, BasicType, BasicTypeEnum, StructType};
+use inkwell::values::UnnamedAddress;
 use inkwell::values::{
     AggregateValueEnum, AsValueRef, BasicValue, BasicValueEnum, FunctionValue, IntValue, PhiValue,
 };
@@ -58,9 +59,30 @@ impl InkwellBackend {
         Ok(String::from_utf8_lossy(&text).into_owned())
     }
 
+    /// The LLVM IR, as `.ll` text, after LLVM's passes at this level: what
+    /// machine code is generated from.
+    pub fn ir(&self, module: &Module) -> Result<String, CodegenError> {
+        let context = Context::create();
+        let (llvm_module, _) = self.optimized(&context, module)?;
+        Ok(llvm_module.print_to_string().to_string())
+    }
+
     fn write(&self, module: &Module, file_type: FileType) -> Result<Vec<u8>, CodegenError> {
         let context = Context::create();
-        let llvm_module = build(&context, module, self.optimization)?;
+        let (llvm_module, machine) = self.optimized(&context, module)?;
+        machine
+            .write_to_memory_buffer(&llvm_module, file_type)
+            .map(|buffer| buffer.as_slice().to_vec())
+            .map_err(|error| llvm_error("generating machine code", &error))
+    }
+
+    /// The module built for the host and run through LLVM's pass pipeline.
+    fn optimized<'ctx>(
+        &self,
+        context: &'ctx Context,
+        module: &Module,
+    ) -> Result<(LlvmModule<'ctx>, TargetMachine), CodegenError> {
+        let llvm_module = build(context, module, self.optimization)?;
         let machine = target_machine(self.optimization)?;
         llvm_module.set_triple(&machine.get_triple());
         llvm_module.set_data_layout(&machine.get_target_data().get_data_layout());
@@ -71,10 +93,54 @@ impl InkwellBackend {
                 PassBuilderOptions::create(),
             )
             .map_err(|error| llvm_error("optimizing", &error))?;
-        machine
-            .write_to_memory_buffer(&llvm_module, file_type)
-            .map(|buffer| buffer.as_slice().to_vec())
-            .map_err(|error| llvm_error("generating machine code", &error))
+        separate_sections(&llvm_module);
+        Ok((llvm_module, machine))
+    }
+}
+
+/// Puts each function and global defined in `module` in a section of its
+/// own, as clang's `-ffunction-sections -fdata-sections` do, so the linker's
+/// `--gc-sections` can drop the ones nothing reaches from `main`: unused
+/// public functions of imported modules and the standard library, which
+/// LLVM must keep since another module might call them.
+///
+/// It runs after LLVM's passes, so it also covers what they add, like
+/// coroutines' resume and destroy functions. ELF only: Mach-O's linker
+/// strips each symbol on its own already.
+fn separate_sections(module: &LlvmModule) {
+    if !cfg!(target_os = "linux") {
+        return;
+    }
+    let unsectioned = |value: LLVMValueRef| unsafe {
+        llvm::LLVMIsDeclaration(value) == 0 && llvm::LLVMGetSection(value).is_null()
+    };
+    for function in module.get_functions() {
+        if unsectioned(function.as_value_ref()) {
+            let name = function.get_name().to_string_lossy();
+            function.set_section(Some(&format!(".text.{name}")));
+        }
+    }
+    for global in module.get_globals() {
+        let value = global.as_value_ref();
+        let name = global.get_name().to_string_lossy();
+        // `llvm.global_ctors` and the like are LLVM's own. Unnamed constants,
+        // like string literals, stay in mergeable sections, so equal ones
+        // are stored once.
+        let literal = global.is_constant() && global.get_unnamed_address() != UnnamedAddress::None;
+        if name.starts_with("llvm.") || literal || !unsectioned(value) {
+            continue;
+        }
+        let zeroed = unsafe { llvm::LLVMIsNull(llvm::LLVMGetInitializer(value)) != 0 };
+        let kind = if global.is_thread_local() {
+            if zeroed { ".tbss" } else { ".tdata" }
+        } else if global.is_constant() {
+            ".rodata"
+        } else if zeroed {
+            ".bss"
+        } else {
+            ".data"
+        };
+        global.set_section(Some(&format!("{kind}.{name}")));
     }
 }
 

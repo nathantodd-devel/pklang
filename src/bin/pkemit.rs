@@ -18,7 +18,7 @@ struct Cli {
     #[arg(short, long)]
     output: Option<PathBuf>,
 
-    /// With `asm`, the optimization level
+    /// With `llvm` or `asm`, the optimization level LLVM's passes run at
     #[arg(short = 'O', default_value_t = 0, value_parser = clap::value_parser!(u8).range(0..=3))]
     optimization: u8,
 
@@ -37,7 +37,7 @@ enum Stage {
     Tokens,
     /// The syntax tree, as JSON
     Ast,
-    /// The LLVM IR, as `.ll` text
+    /// The LLVM IR, as `.ll` text, after LLVM's passes
     Llvm,
     /// The assembly the LLVM IR compiles to, for this machine
     Asm,
@@ -66,7 +66,7 @@ fn emit(cli: &Cli) -> Result<ExitCode, Failed> {
             let ast = session.ast()?;
             serde_json::to_string_pretty(&ast).expect("the AST serializes to JSON") + "\n"
         }
-        Stage::Llvm => session.llvm()?,
+        Stage::Llvm => session.llvm(cli.optimization)?,
         Stage::Asm => session.assembly(cli.optimization)?,
     };
     write_output(&session, cli.output.as_deref(), &text)?;

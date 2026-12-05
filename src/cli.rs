@@ -8,7 +8,7 @@ use std::time::Instant;
 
 use clap::{Args, ValueEnum};
 
-use crate::codegen::{self, Backend, TextBackend, mangle};
+use crate::codegen::{self, mangle};
 use crate::diagnostic::Renderer;
 use crate::modules::{self, Imported};
 use crate::{Ast, CheckedProgram, Checker, GenericError, Parser, TokenStream, Tokenizer};
@@ -301,15 +301,15 @@ impl Session {
         Ok(module)
     }
 
-    /// The LLVM IR of this file alone.
-    pub fn llvm(&self) -> Result<String, Failed> {
+    /// The LLVM IR of this file alone, after LLVM's passes at `optimization`:
+    /// what its machine code is generated from.
+    pub fn llvm(&self, optimization: u8) -> Result<String, Failed> {
         let checked = self.check()?;
-        self.timed("Generating code", || {
-            let module = self.lower(&self.file, &checked.ast, &checked.program)?;
-            TextBackend
-                .emit(&module)
-                .map_err(|error| self.fail(&error.to_string()))
-        })
+        let module = self.timed("Generating code", || {
+            self.lower(&self.file, &checked.ast, &checked.program)
+        })?;
+        self.timed("Building", || codegen::driver::llvm(&module, optimization))
+            .map_err(|error| self.fail(&error.to_string()))
     }
 
     /// The assembly this file alone compiles to.

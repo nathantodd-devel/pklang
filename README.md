@@ -80,6 +80,7 @@ pkrun --use http examples/http.pk -- https://example.com   # with an optional li
 pklint examples/hello.pk             # report errors without compiling
 pkfilt _P3geo6originF                # geo::origin(); with no symbols, filters stdin
 pkemit llvm examples/hello.pk        # print the LLVM IR
+pkemit llvm -O2 examples/hello.pk    # optimized
 pkemit asm -O2 examples/hello.pk     # or the assembly it compiles to
 pkemit ast examples/hello.pk         # or the syntax tree, or `tokens`
 ```
@@ -761,9 +762,14 @@ The compiler lowers the checked program to a backend-neutral, LLVM-shaped IR
   The C compiler then only links. inkwell has no type for LLVM's `token`,
   which coroutine intrinsics pass between them, so calls are built through
   `llvm-sys` with the same builder.
-- The **text** backend (`src/codegen/text.rs`) writes `.ll`. It's what
-  `pkemit llvm` prints, and with `--no-default-features`, clang
-  compiles it instead.
+- Each function and global gets a section of its own, and executables are
+  linked with `--gc-sections`, so code nothing reaches from `main` is left
+  out, including public functions of imported modules and the standard
+  library's (`-dead_strip` on macOS).
+- The **text** backend (`src/codegen/text.rs`) writes `.ll`. With
+  `--no-default-features`, clang compiles it instead. `pkemit llvm`
+  prints the IR after LLVM's passes at its `-O` level (0 by default), from
+  inkwell, or from clang without it.
 
 Every object file names the compiler that built it in its `.comment` section
 (`readelf -p .comment hello` shows `pklang 0.1.0 (...)`, from
