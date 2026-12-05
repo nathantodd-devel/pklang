@@ -177,6 +177,18 @@ pub enum CheckErrorKind {
     CannotInfer(String),
     NoValue(String),
     MaybeUnassigned(String),
+    /// A global without a value, so zeroed, whose type can't be NULL.
+    GlobalNeedsValue {
+        name: String,
+        ty: String,
+        /// Whether `?ty` could be written instead
+        optional: bool,
+    },
+    /// A generator variable read after a `for` loop over it freed it.
+    UsedAfterLoop {
+        name: String,
+        line: usize,
+    },
     Captured(String),
     AtNeedsType,
     MissingReturn {
@@ -426,6 +438,21 @@ impl fmt::Display for CheckErrorKind {
             Self::MaybeUnassigned(name) => {
                 write!(f, "'{name}' may be used before it has been assigned")
             }
+            Self::GlobalNeedsValue { name, ty, optional: true } => write!(
+                f,
+                "Global '{name}' needs a value: globals without one start out zeroed, and a \
+                 '{ty}' can't be NULL; give it one, or make it a '?{ty}'"
+            ),
+            Self::GlobalNeedsValue { name, ty, optional: false } => write!(
+                f,
+                "Global '{name}' needs a value: globals without one start out zeroed, and a \
+                 '{ty}' holds a pointer that can't be NULL"
+            ),
+            Self::UsedAfterLoop { name, line } => write!(
+                f,
+                "'{name}' may have been freed by the 'for' loop over it on line {line}, which \
+                 frees the generator when it ends; assign '{name}' a new one before using it again"
+            ),
             Self::Captured(name) => write!(
                 f,
                 "'{name}' belongs to an enclosing function; functions cannot capture variables"

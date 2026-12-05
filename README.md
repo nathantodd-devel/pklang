@@ -719,6 +719,9 @@ i += count; // fine: every path that gets here assigned `count`
 ```
 
 Global variables start out zeroed, so they're always considered assigned.
+That's why a global without a value can't have a type that can't be NULL:
+`let ptr: *s32;` is an error (make it a `?*s32`, or give it a value), and so
+is a global struct, array or enum whose zeroed value would hold one.
 
 **Other type rules:**
 
@@ -1026,6 +1029,11 @@ arguments it demangles every symbol in its input, so
 - A generator that isn't looped over to the end leaks its frame. This
   happens when it's never looped over at all, or when a `return` leaves the
   loop over it.
+- A `for` loop frees the generator it loops over when it ends, including by
+  `break`. Using a variable holding it afterwards, on any path or on the
+  loop's next pass, is an error until it's assigned a new one. A copy made
+  before the loop (`let other = items;`) isn't tracked, so looping over it
+  later is a use after free.
 - There are no bounds checks. Shifting by the type's width or more, and
   dividing by zero, are undefined.
 - Layout assumes x86-64. Structs and arrays are passed by value between

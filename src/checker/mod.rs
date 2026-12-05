@@ -310,6 +310,9 @@ struct Facts {
     /// The `?T` variables known not to be NULL, because they were checked or
     /// assigned a `*T`. They're read as `*T`.
     non_null: HashSet<usize>,
+    /// The generator variables a `for` loop over them may have freed, with
+    /// where that loop is.
+    freed: HashMap<usize, Location>,
 }
 
 /// What's known at some point in the code, or `None` if that point can't be
@@ -323,6 +326,12 @@ fn meet(a: Flow, b: Flow) -> Flow {
         (Some(a), Some(b)) => Some(Facts {
             assigned: a.assigned.intersection(&b.assigned).copied().collect(),
             non_null: a.non_null.intersection(&b.non_null).copied().collect(),
+            // Freed on either path may be freed
+            freed: {
+                let mut freed = b.freed;
+                freed.extend(a.freed);
+                freed
+            },
         }),
     }
 }
@@ -2171,6 +2180,7 @@ impl Checker {
     fn mark_assigned(&mut self, id: usize) {
         if let Some(facts) = &mut self.flow {
             facts.assigned.insert(id);
+            facts.freed.remove(&id);
         }
     }
 
@@ -2200,6 +2210,24 @@ impl Checker {
             self.mark_assigned(variable.id);
         }
 
+        let freed = self
+            .flow
+            .as_ref()
+            .and_then(|facts| facts.freed.get(&variable.id).copied());
+        if let Some(freed) = freed {
+            self.error(
+                CheckErrorKind::UsedAfterLoop {
+                    name: name.to_owned(),
+                    line: freed.start.line + 1,
+                },
+                position,
+            );
+            // Report it once, not at every later read
+            if let Some(facts) = &mut self.flow {
+                facts.freed.remove(&variable.id);
+            }
+        }
+
         // A `?T` checked against NULL is a `T`
         let checked = self
             .flow
@@ -2209,6 +2237,36 @@ impl Checker {
             return non_null;
         }
         variable.ty.clone()
+    }
+
+    /// Whether a zeroed `ty` would break its promise not to be NULL: it is
+    /// or holds, not behind a pointer, a pointer, reference, `T[?]`,
+    /// function or generator. `seen` stops at structs already looked at.
+    fn holds_non_null(&self, ty: &Type, seen: &mut HashSet<usize>) -> bool {
+        match ty {
+            Type::Pointer(_)
+            | Type::Reference(_)
+            | Type::Function { .. }
+            | Type::Iterator(_)
+            | Type::Array { size: None, .. } => true,
+            Type::Array { element, .. } => self.holds_non_null(element, seen),
+            // A zeroed reflected value still has its `_typeinfo` set
+            Type::Struct(id) if seen.insert(*id) => self.program.structs[*id]
+                .fields
+                .iter()
+                .any(|(name, field)| name != TYPEINFO_FIELD && self.holds_non_null(field, seen)),
+            // Zeroed, it's the first variant, with its data zeroed
+            Type::Enum(id) => match self.program.enums[*id].variants.first() {
+                Some((_, VariantShape::Tuple(types))) => {
+                    types.iter().any(|ty| self.holds_non_null(ty, seen))
+                }
+                Some((_, VariantShape::Struct(fields))) => {
+                    fields.iter().any(|(_, ty)| self.holds_non_null(ty, seen))
+                }
+                _ => false,
+            },
+            _ => false,
+        }
     }
 
     /// Whether variable `id` is a `?T` that checking against NULL narrows to
@@ -2312,6 +2370,50 @@ impl Checker {
         &mut self,
         parts: impl IntoIterator<Item = &'a Expression>,
         iteration: impl Fn(&mut Self) -> Flow,
+    ) {
+        let parts: Vec<&Expression> = parts.into_iter().collect();
+        self.settle_non_null(parts.iter().copied(), &iteration);
+        self.settle_freed(parts, &iteration);
+    }
+
+    /// Before checking a loop that loops over generator variables, marks as
+    /// freed at its start those a previous pass may have freed, until that
+    /// holds when the loop comes back around.
+    fn settle_freed<'a>(
+        &mut self,
+        parts: impl IntoIterator<Item = &'a Expression>,
+        iteration: &impl Fn(&mut Self) -> Flow,
+    ) {
+        if !loops_over_variables(parts) {
+            return;
+        }
+        loop {
+            if self.flow.is_none() {
+                return;
+            }
+            let saved = self.clone();
+            let next = iteration(self);
+            *self = saved;
+            let Some(next) = next else {
+                return;
+            };
+            let Some(facts) = &mut self.flow else {
+                return;
+            };
+            let before = facts.freed.len();
+            for (variable, position) in next.freed {
+                facts.freed.entry(variable).or_insert(position);
+            }
+            if facts.freed.len() == before {
+                return;
+            }
+        }
+    }
+
+    fn settle_non_null<'a>(
+        &mut self,
+        parts: impl IntoIterator<Item = &'a Expression>,
+        iteration: &impl Fn(&mut Self) -> Flow,
     ) {
         let names = assigned_names(parts);
         let Some(facts) = &self.flow else {
@@ -2987,8 +3089,19 @@ impl Checker {
 
                 // The body may not run at all
                 let before = self.flow.clone();
-                iterate(self);
-                self.flow = before;
+                let frame = iterate(self);
+                self.flow = meet(before, frame.breaks);
+
+                // The loop frees the generator when it ends, so a variable
+                // holding it can't be used again until it's reassigned
+                if let ExpressionKind::IdentifierExpression { .. } = iterable.kind
+                    && let Some(&Resolution::Variable(variable)) =
+                        self.program.resolutions.get(&iterable.id)
+                    && !self.program.variables[variable].global
+                    && let Some(facts) = &mut self.flow
+                {
+                    facts.freed.insert(variable, iterable.position);
+                }
                 Type::Void
             }
             ExpressionKind::ForClauseExpression {
@@ -3239,6 +3352,23 @@ impl Checker {
                 })
             }
         };
+
+        // Zeroed, so NULL, which a `*T` can't be
+        if value.is_none()
+            && abi.is_none()
+            && !initialized
+            && self.function_depth() == 0
+            && self.holds_non_null(&ty, &mut HashSet::new())
+        {
+            self.error(
+                CheckErrorKind::GlobalNeedsValue {
+                    name: name.to_owned(),
+                    ty: self.type_name(&ty),
+                    optional: ty.can_be_optional(),
+                },
+                position,
+            );
+        }
 
         if abi.is_some() {
             self.require_c(&format!("Global '{name}'"), &ty, true, position);
@@ -4210,6 +4340,22 @@ fn pointer_comparison(left: &Type, right: &Type) -> Option<Type> {
     } else {
         None
     }
+}
+
+/// Whether `parts` have a `for` loop over a variable, which frees it.
+fn loops_over_variables<'a>(parts: impl IntoIterator<Item = &'a Expression>) -> bool {
+    let mut found = false;
+    walk(parts, &mut |node| {
+        if let Node::Expression(Expression {
+            kind: ExpressionKind::ForExpression { iterable, .. },
+            ..
+        }) = node
+            && let ExpressionKind::IdentifierExpression { .. } = iterable.kind
+        {
+            found = true;
+        }
+    });
+    found
 }
 
 /// The names of the variables assigned with `name = ...` (or `+=` and so on)

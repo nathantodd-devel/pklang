@@ -1944,3 +1944,56 @@ fn unused_block_values_return() {
         ["Cannot dereference '?*s32', which may be NULL; check it with '!= NULL' first"]
     );
 }
+
+#[test]
+fn generators_are_freed_by_looping_over_them() {
+    let generator = "fn numbers() -> iter s32 { yield 1; }\nfn take(it: iter s32) {}\n";
+    let error = |line: usize| {
+        format!(
+            "'items' may have been freed by the 'for' loop over it on line {line}, which frees \
+             the generator when it ends; assign 'items' a new one before using it again"
+        )
+    };
+    assert_eq!(
+        messages(&format!(
+            "{generator}fn f() {{\nlet items = numbers();\nfor x in items {{}}\nfor x in items {{}}\n}}"
+        )),
+        [error(5)]
+    );
+    // On one path, after a `break`, and on the loop's next pass
+    assert_eq!(
+        messages(&format!(
+            "{generator}fn f(flag: bool) {{\nlet items = numbers();\nif (flag) {{ for x in items {{ break; }} }}\ntake(items);\n}}"
+        )),
+        [error(5)]
+    );
+    assert_eq!(
+        messages(&format!(
+            "{generator}fn f(n: s32) {{\nlet items = numbers();\nwhile (n > 0) {{ for x in items {{}} }}\n}}"
+        )),
+        [error(5)]
+    );
+    // Reassigned, or a new one each pass
+    ok(&format!(
+        "{generator}fn f(n: s32) {{\nlet items = numbers();\nfor x in items {{}}\nitems = numbers();\nfor x in items {{}}\nwhile (n > 0) {{ items = numbers(); for x in items {{}} let fresh = numbers(); for y in fresh {{}} }}\n}}"
+    ));
+}
+
+#[test]
+fn globals_that_cannot_be_null_need_a_value() {
+    assert_eq!(
+        messages("let ptr: *s32;"),
+        [
+            "Global 'ptr' needs a value: globals without one start out zeroed, and a '*s32' can't be NULL; give it one, or make it a '?*s32'"
+        ]
+    );
+    assert_eq!(
+        messages("struct Node { name: u8[?] }\nlet node: Node;"),
+        [
+            "Global 'node' needs a value: globals without one start out zeroed, and a 'Node' holds a pointer that can't be NULL"
+        ]
+    );
+    ok(
+        "let a: ?*s32;\nstruct Counts { a: s32 }\nlet b: Counts;\nenum Maybe { Empty, Text(*u8) }\nlet c: Maybe;\nlet x: s32 = 1;\nlet p: *s32 = &x;\nlet buffer: u8[4]{0};\nextern \"C\" let stdout: *void;",
+    );
+}
