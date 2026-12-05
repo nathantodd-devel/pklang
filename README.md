@@ -1099,6 +1099,9 @@ tests/         Integration tests (tokenizer.rs, parser.rs, checker.rs,
 - [x] Compile time: constant expressions, `static_assert`, `#if` and `const fn`
 - [ ] `defer`: run a statement when the enclosing block exits, by any path
   (`let f = fopen(path, "r"); defer fclose(f);`)
+- [ ] Shadowing in the same block: `let x = parse(text); let x = x * 2;`
+  declares a new `x`, which may have another type, hiding the old one. A
+  `let` in an inner block can already hide an outer variable, as in C
 
 **Not planned: generics.** pklang will not get generics, templates or any
 other form of type parameters. It stays C-like: code that works on many types
