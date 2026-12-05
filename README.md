@@ -1035,9 +1035,11 @@ arguments it demangles every symbol in its input, so
   loop over it.
 - A `for` loop frees the generator it loops over when it ends, including by
   `break`. Using a variable holding it afterwards, on any path or on the
-  loop's next pass, is an error until it's assigned a new one. A copy made
-  before the loop (`let other = items;`) isn't tracked, so looping over it
-  later is a use after free.
+  loop's next pass, is an error until it's assigned a new one, and so is
+  looping over it again inside the loop over it. Copies aren't tracked: a
+  copy made before the loop (`let other = items;`), or a generator passed to
+  a function that loops over it, is freed all the same, and using it again
+  is a use after free.
 - There are no bounds checks. Shifting by the type's width or more, and
   dividing by zero, are undefined.
 - Layout assumes x86-64. Structs and arrays are passed by value between

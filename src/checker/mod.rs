@@ -445,6 +445,9 @@ struct Context {
     /// The declared types and variables of the enclosing `let`s being
     /// initialized, for `@`.
     initializers: Vec<(Option<Type>, usize)>,
+    /// The generator variables the enclosing `for` loops loop over, with
+    /// where each loop is.
+    looped: Vec<(usize, Location)>,
 }
 
 /// Cloned to check a loop's body as a trial and undo it (see `settle_loop`).
@@ -3072,15 +3075,46 @@ impl Checker {
                     }
                 };
 
+                // The local variable holding the generator, if it's one
+                let looped = match (&iterable.kind, self.program.resolutions.get(&iterable.id)) {
+                    (
+                        ExpressionKind::IdentifierExpression { name },
+                        Some(&Resolution::Variable(variable)),
+                    ) if !self.program.variables[variable].global => Some((variable, name.clone())),
+                    _ => None,
+                };
+                if let Some((variable, name)) = &looped
+                    && let Some(&(_, outer)) = self
+                        .context
+                        .looped
+                        .iter()
+                        .find(|(looped, _)| looped == variable)
+                {
+                    self.error(
+                        CheckErrorKind::LoopedTwice {
+                            name: name.clone(),
+                            line: outer.start.line + 1,
+                        },
+                        iterable.position,
+                    );
+                }
+
                 let iterate = |checker: &mut Self| {
-                    checker.with_scope(|checker| {
+                    if let Some((variable, _)) = &looped {
+                        checker.context.looped.push((*variable, iterable.position));
+                    }
+                    let frame = checker.with_scope(|checker| {
                         let variable =
                             checker.declare_variable(binding, item.clone(), false, true, position);
                         checker.program.declarations.insert(id, variable);
                         checker.push_frame(true);
                         checker.check_block_contents(body);
                         checker.pop_frame()
-                    })
+                    });
+                    if looped.is_some() {
+                        checker.context.looped.pop();
+                    }
+                    frame
                 };
                 self.settle_loop(block_expressions(body), |checker| {
                     let frame = iterate(checker);
@@ -3094,10 +3128,7 @@ impl Checker {
 
                 // The loop frees the generator when it ends, so a variable
                 // holding it can't be used again until it's reassigned
-                if let ExpressionKind::IdentifierExpression { .. } = iterable.kind
-                    && let Some(&Resolution::Variable(variable)) =
-                        self.program.resolutions.get(&iterable.id)
-                    && !self.program.variables[variable].global
+                if let Some((variable, _)) = looped
                     && let Some(facts) = &mut self.flow
                 {
                     facts.freed.insert(variable, iterable.position);

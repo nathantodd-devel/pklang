@@ -1973,6 +1973,15 @@ fn generators_are_freed_by_looping_over_them() {
         )),
         [error(5)]
     );
+    // Inside a loop over the same one
+    assert_eq!(
+        messages(&format!(
+            "{generator}fn f() {{\nlet items = numbers();\nfor x in items {{\nfor y in items {{}}\nbreak;\n}}\n}}"
+        )),
+        [
+            "'items' is already being looped over by the 'for' loop on line 5; this loop would free it while that one still uses it"
+        ]
+    );
     // Reassigned, or a new one each pass
     ok(&format!(
         "{generator}fn f(n: s32) {{\nlet items = numbers();\nfor x in items {{}}\nitems = numbers();\nfor x in items {{}}\nwhile (n > 0) {{ items = numbers(); for x in items {{}} let fresh = numbers(); for y in fresh {{}} }}\n}}"

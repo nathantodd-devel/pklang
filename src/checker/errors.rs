@@ -184,6 +184,12 @@ pub enum CheckErrorKind {
         /// Whether `?ty` could be written instead
         optional: bool,
     },
+    /// A `for` loop over a generator variable inside a loop over the same
+    /// one, which would free it while the outer loop still uses it.
+    LoopedTwice {
+        name: String,
+        line: usize,
+    },
     /// A generator variable read after a `for` loop over it freed it.
     UsedAfterLoop {
         name: String,
@@ -447,6 +453,11 @@ impl fmt::Display for CheckErrorKind {
                 f,
                 "Global '{name}' needs a value: globals without one start out zeroed, and a \
                  '{ty}' holds a pointer that can't be NULL"
+            ),
+            Self::LoopedTwice { name, line } => write!(
+                f,
+                "'{name}' is already being looped over by the 'for' loop on line {line}; this \
+                 loop would free it while that one still uses it"
             ),
             Self::UsedAfterLoop { name, line } => write!(
                 f,
