@@ -162,6 +162,9 @@ pub struct Completion {
     pub label: String,
     pub kind: CompletionKind,
     pub detail: Option<String>,
+    /// The library item it's imported from, like `std::io::printf`, if it
+    /// isn't imported yet: choosing it adds that `import`.
+    pub import: Option<String>,
 }
 
 pub struct Analysis {
@@ -1221,6 +1224,7 @@ impl Analysis {
         let mut completions = Vec::new();
         for keyword in Keyword::ALL {
             completions.push(Completion {
+                import: None,
                 label: keyword.as_str().to_owned(),
                 kind: CompletionKind::Keyword,
                 detail: None,
@@ -1228,12 +1232,14 @@ impl Analysis {
         }
         for primitive in module_members("types").unwrap_or_default() {
             completions.push(Completion {
+                import: None,
                 label: primitive.to_owned(),
                 kind: CompletionKind::Type,
                 detail: None,
             });
         }
         completions.push(Completion {
+            import: None,
             label: "types".to_owned(),
             kind: CompletionKind::Module,
             detail: None,
@@ -1241,18 +1247,40 @@ impl Analysis {
         for path in self.program.namespaces.keys() {
             if !path.contains("::") {
                 completions.push(Completion {
+                    import: None,
                     label: path.clone(),
                     kind: CompletionKind::Module,
                     detail: Some(format!("namespace {path}")),
                 });
             }
         }
+        // The standard library's functions and globals that aren't imported
+        // by name yet, to import when chosen
+        let imported = self.imported_names();
+        let mut importable = Vec::new();
         for (id, function) in self.program.functions.iter().enumerate() {
-            // Those in another file's namespaces are reached through them
+            // Those in another file's namespaces are reached through them,
+            // unless imported by name
             if function.module.is_some() && !function.path.is_empty() {
+                match self.import_path(&function.path, &function.name, &imported) {
+                    None => {}
+                    Some(Some(path)) => importable.push(Completion {
+                        label: function.name.clone(),
+                        kind: CompletionKind::Function,
+                        detail: Some(self.signature(id)),
+                        import: Some(path),
+                    }),
+                    Some(None) => completions.push(Completion {
+                        label: function.name.clone(),
+                        kind: CompletionKind::Function,
+                        detail: Some(self.signature(id)),
+                        import: None,
+                    }),
+                }
                 continue;
             }
             completions.push(Completion {
+                import: None,
                 label: function.name.clone(),
                 kind: CompletionKind::Function,
                 detail: Some(self.signature(id)),
@@ -1260,6 +1288,7 @@ impl Analysis {
         }
         for definition in &self.program.structs {
             completions.push(Completion {
+                import: None,
                 label: definition.name.clone(),
                 kind: CompletionKind::Type,
                 detail: Some(format!("struct {}", definition.name)),
@@ -1267,6 +1296,7 @@ impl Analysis {
         }
         for definition in &self.program.enums {
             completions.push(Completion {
+                import: None,
                 label: definition.name.clone(),
                 kind: CompletionKind::Type,
                 detail: Some(format!("enum {}", definition.name)),
@@ -1284,6 +1314,26 @@ impl Analysis {
         });
         let mut seen = HashSet::new();
         for (id, info) in self.program.variables.iter().enumerate().rev() {
+            if info.global && info.module.is_some() && !info.path.is_empty() {
+                let import = match self.import_path(&info.path, &info.name, &imported) {
+                    None => continue,
+                    Some(import) => import,
+                };
+                if seen.insert(info.name.clone()) {
+                    let completion = Completion {
+                        label: info.name.clone(),
+                        kind: CompletionKind::Variable,
+                        detail: Some(self.describe(&Target::Variable(id))),
+                        import,
+                    };
+                    if completion.import.is_some() {
+                        importable.push(completion);
+                    } else {
+                        completions.push(completion);
+                    }
+                }
+                continue;
+            }
             let start = (info.position.start.line, info.position.start.col);
             let visible = info.global
                 || function.is_some_and(|function| {
@@ -1292,13 +1342,76 @@ impl Analysis {
                 });
             if visible && seen.insert(info.name.clone()) {
                 completions.push(Completion {
+                    import: None,
                     label: info.name.clone(),
                     kind: CompletionKind::Variable,
                     detail: Some(self.describe(&Target::Variable(id))),
                 });
             }
         }
+
+        // A name this file already uses for something else isn't offered
+        // for importing, since the import would clash with it
+        let taken: HashSet<String> = completions
+            .iter()
+            .map(|completion| completion.label.clone())
+            .collect();
+        completions.extend(
+            importable
+                .into_iter()
+                .filter(|completion| !taken.contains(&completion.label)),
+        );
         completions
+    }
+
+    /// The paths imported by name, like `std::io::printf` from
+    /// `import std::io::printf;` or `import std::io::{printf, puts};`, and
+    /// with a `*`, like `std::str::*`.
+    fn imported_names(&self) -> HashSet<String> {
+        let mut names = HashSet::new();
+        for item in self.ast.iter() {
+            if let ExpressionKind::ImportExpression { module, imports } = &item.kind {
+                let module = module.join("::");
+                for name in imports {
+                    names.insert(format!("{module}::{name}"));
+                }
+            }
+        }
+        names
+    }
+
+    /// How a standard library item named `name` in the namespace `path` is
+    /// offered: `Some(None)` by its name if it's imported already,
+    /// `Some(Some(path))` with the path to import if not, and `None` if it's
+    /// in another file's namespace, which can't be imported that way.
+    fn import_path(
+        &self,
+        path: &[String],
+        name: &str,
+        imported: &HashSet<String>,
+    ) -> Option<Option<String>> {
+        let namespace = path.join("::");
+        let full = format!("{namespace}::{name}");
+        if imported.contains(&full) || imported.contains(&format!("{namespace}::*")) {
+            Some(None)
+        } else if path.first().is_some_and(|first| first == "std") {
+            Some(Some(full))
+        } else {
+            None
+        }
+    }
+
+    /// The line an `import` is added at, as the text to insert there: after
+    /// the file's last `import`, or at the top.
+    pub fn import_edit(&self, path: &str) -> (usize, String) {
+        let line = self
+            .ast
+            .iter()
+            .filter(|item| matches!(item.kind, ExpressionKind::ImportExpression { .. }))
+            .map(|item| item.position.end.line + 1)
+            .max()
+            .unwrap_or(0);
+        (line, format!("import {path};\n"))
     }
 
     fn namespace_members(&self, name: &str) -> Vec<Completion> {
@@ -1312,6 +1425,7 @@ impl Analysis {
                 .variants
                 .iter()
                 .map(|(variant, shape)| Completion {
+                    import: None,
                     label: variant.clone(),
                     kind: CompletionKind::EnumMember,
                     detail: Some(format!("{name}::{variant}{}", self.variant_text(shape))),
@@ -1328,16 +1442,19 @@ impl Analysis {
                     });
                     match function {
                         Some(id) => Completion {
+                            import: None,
                             label: member.clone(),
                             kind: CompletionKind::Function,
                             detail: Some(self.signature(id)),
                         },
                         None if self.program.namespaces.contains_key(&path) => Completion {
+                            import: None,
                             label: member.clone(),
                             kind: CompletionKind::Module,
                             detail: Some(format!("namespace {path}")),
                         },
                         None => Completion {
+                            import: None,
                             label: member.clone(),
                             kind: CompletionKind::Type,
                             detail: None,
@@ -1350,6 +1467,7 @@ impl Analysis {
             .unwrap_or_default()
             .into_iter()
             .map(|member| Completion {
+                import: None,
                 label: member.to_owned(),
                 kind: if is_primitive(member) {
                     CompletionKind::Type
@@ -1396,6 +1514,7 @@ impl Analysis {
             .fields
             .iter()
             .map(|(name, ty)| Completion {
+                import: None,
                 label: name.clone(),
                 kind: CompletionKind::Field,
                 detail: Some(self.program.type_name(ty)),

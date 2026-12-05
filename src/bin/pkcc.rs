@@ -30,7 +30,8 @@ struct Cli {
 }
 
 fn compile(cli: &Cli) -> Result<ExitCode, Failed> {
-    let session = Session::open(&cli.file, &cli.options, cli.compile.debug)?;
+    let session = Session::open(&cli.file, &cli.options, cli.compile.debug)?
+        .with_stack_protector(cli.compile.stack_protector);
     let output = cli.output.clone().unwrap_or_else(|| {
         let mut stem = cli.file.file_stem().unwrap_or_default().to_owned();
         if cli.object {

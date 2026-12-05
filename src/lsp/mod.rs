@@ -17,7 +17,7 @@ use lsp_types::request::{
     References, Rename, SemanticTokensFullRequest,
 };
 use lsp_types::{
-    CompletionItem, CompletionItemKind, CompletionOptions, CompletionResponse, Diagnostic,
+    CompletionItem, CompletionItemKind, CompletionItemLabelDetails, CompletionOptions, CompletionResponse, Diagnostic,
     DiagnosticSeverity, DocumentHighlight, DocumentSymbol, DocumentSymbolResponse,
     GotoDefinitionResponse, Hover, HoverContents, HoverProviderCapability, InitializeParams,
     Location, MarkupContent, MarkupKind, OneOf, Position, PositionEncodingKind,
@@ -359,10 +359,26 @@ impl Server {
                 let items: Vec<CompletionItem> = self
                     .locate(&params.text_document_position)
                     .map(|(analysis, (line, column))| {
+                        let positions = self.positions(analysis);
                         analysis
                             .completions(line, column)
                             .into_iter()
                             .map(|completion| CompletionItem {
+                                // Choosing it adds its `import` too
+                                label_details: completion.import.as_ref().map(|path| {
+                                    CompletionItemLabelDetails {
+                                        detail: None,
+                                        description: Some(format!("import {path}")),
+                                    }
+                                }),
+                                additional_text_edits: completion.import.as_ref().map(|path| {
+                                    let (line, text) = analysis.import_edit(path);
+                                    let start = positions.lsp_position((line, 0));
+                                    vec![TextEdit {
+                                        range: Range { start, end: start },
+                                        new_text: text,
+                                    }]
+                                }),
                                 label: completion.label,
                                 kind: Some(match completion.kind {
                                     CompletionKind::Keyword => CompletionItemKind::KEYWORD,

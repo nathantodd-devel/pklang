@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::{Parser, ValueEnum};
-use pklang::cli::{Failed, Options, Session, exit_code};
+use pklang::cli::{Failed, Options, Session, StackProtectorChoice, exit_code};
 
 /// Prints what one stage of the pklang compiler produces
 #[derive(Parser)]
@@ -26,6 +26,11 @@ struct Cli {
     /// functions, and variables with their types
     #[arg(short = 'g')]
     debug: bool,
+
+    /// With `llvm` or `asm`, which functions check for a smashed stack
+    /// before they return
+    #[arg(long, value_enum, default_value_t = StackProtectorChoice::Strong)]
+    stack_protector: StackProtectorChoice,
 
     #[command(flatten)]
     options: Options,
@@ -56,7 +61,8 @@ fn write_output(session: &Session, output: Option<&Path>, text: &str) -> Result<
 }
 
 fn emit(cli: &Cli) -> Result<ExitCode, Failed> {
-    let session = Session::open(&cli.file, &cli.options, cli.debug)?;
+    let session = Session::open(&cli.file, &cli.options, cli.debug)?
+        .with_stack_protector(cli.stack_protector);
     let text = match cli.stage {
         Stage::Tokens => {
             let tokens = session.tokens()?;

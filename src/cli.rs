@@ -8,7 +8,7 @@ use std::time::Instant;
 
 use clap::{Args, ValueEnum};
 
-use crate::codegen::{self, mangle};
+use crate::codegen::{self, StackProtector, mangle};
 use crate::diagnostic::Renderer;
 use crate::modules::{self, Imported};
 use crate::{Ast, CheckedProgram, Checker, GenericError, Parser, TokenStream, Tokenizer};
@@ -72,6 +72,37 @@ pub struct CompileOptions {
     /// and variables with their types
     #[arg(short = 'g')]
     pub debug: bool,
+
+    /// Which functions check for a smashed stack before they return
+    #[arg(long, value_enum, default_value_t = StackProtectorChoice::Strong)]
+    pub stack_protector: StackProtectorChoice,
+}
+
+/// The choices of `--stack-protector`, as clang's `-fstack-protector`
+/// options.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum)]
+pub enum StackProtectorChoice {
+    /// None of them: `-fno-stack-protector`
+    Off,
+    /// Those with character arrays of 8 bytes or more: `-fstack-protector`
+    Basic,
+    /// Those with any local array, or a local whose address is taken:
+    /// `-fstack-protector-strong`
+    #[default]
+    Strong,
+    /// Every function: `-fstack-protector-all`
+    All,
+}
+
+impl From<StackProtectorChoice> for StackProtector {
+    fn from(choice: StackProtectorChoice) -> Self {
+        match choice {
+            StackProtectorChoice::Off => StackProtector::Off,
+            StackProtectorChoice::Basic => StackProtector::Basic,
+            StackProtectorChoice::Strong => StackProtector::Strong,
+            StackProtectorChoice::All => StackProtector::All,
+        }
+    }
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -166,6 +197,8 @@ pub struct Session {
     time: bool,
     /// Build with debug info.
     debug: bool,
+    /// Which functions get stack canaries.
+    stack_protector: StackProtector,
 }
 
 impl Session {
@@ -182,6 +215,7 @@ impl Session {
                 color,
                 time: options.time,
                 debug,
+                stack_protector: StackProtector::default(),
             }),
             Err(error) => {
                 let renderer = Renderer::new("", color);
@@ -289,6 +323,13 @@ impl Session {
         })
     }
 
+    /// Protects the stack of the code it builds at `choice`, instead of the
+    /// default, `strong`.
+    pub fn with_stack_protector(mut self, choice: StackProtectorChoice) -> Self {
+        self.stack_protector = choice.into();
+        self
+    }
+
     fn lower(
         &self,
         file: &str,
@@ -298,6 +339,7 @@ impl Session {
         let mut module = codegen::lower(ast, program, Some(file))
             .map_err(|error| self.fail(&error.to_string()))?;
         module.debug = self.debug;
+        codegen::protect_stack(&mut module, self.stack_protector);
         Ok(module)
     }
 
@@ -351,6 +393,7 @@ impl Session {
                 }
                 for module in &mut modules {
                     module.debug = self.debug;
+                    codegen::protect_stack(module, self.stack_protector);
                 }
             }
             Ok(modules)

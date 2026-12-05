@@ -53,6 +53,7 @@ fn run(session: &Session, path: &Path, optimization: u8, args: &[String]) -> Res
 fn main() -> ExitCode {
     let cli = Cli::parse();
     let code = Session::open(&cli.file, &cli.options, cli.compile.debug)
+        .map(|session| session.with_stack_protector(cli.compile.stack_protector))
         .and_then(|session| run(&session, &cli.file, cli.compile.optimization, &cli.args))
         .map(ExitCode::from);
     exit_code(code)

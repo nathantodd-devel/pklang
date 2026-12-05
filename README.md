@@ -75,6 +75,7 @@ pkcc examples/hello.pk               # writes ./hello
 pkcc -O2 -o hi examples/hello.pk     # optimized (-O0 to -O3), named hi
 pkcc -c examples/hello.pk            # just an object file: ./hello.o
 pkcc -g examples/fib.pk              # with debug info, for gdb or lldb
+pkcc --stack-protector all examples/hello.pk   # canaries in every function (default: strong)
 pkld -o hello hello.o                # link object files, with the standard library
 pkrun --use http examples/http.pk -- https://example.com   # with an optional library
 pklint examples/hello.pk             # report errors without compiling
@@ -123,7 +124,9 @@ or through clang with `--no-default-features`; run both to test both.
 provides hover (types and signatures), go to definition, find references,
 highlight of matching names, rename, the document outline, and completion of
 keywords, types, names in scope, enum variants after `Enum::` and fields
-after `value.`. Its semantic tokens color names by what they are, using the
+after `value.`. The standard library's functions and globals are offered
+too: choosing `malloc` when it isn't imported adds `import std::mem::malloc;`
+after the file's imports. Its semantic tokens color names by what they are, using the
 checker: parameters, enum variants, struct fields, built-ins and so on.
 It also warns about format strings that don't fit their arguments (see
 [`@CFormat`](#standard-library)).
@@ -762,6 +765,14 @@ The compiler lowers the checked program to a backend-neutral, LLVM-shaped IR
   The C compiler then only links. inkwell has no type for LLVM's `token`,
   which coroutine intrinsics pass between them, so calls are built through
   `llvm-sys` with the same builder.
+- Stack canaries are on by default, at clang's `-fstack-protector-strong`
+  level: a function with a local array, or a local whose address is taken,
+  puts a random value between its locals and its return address and checks
+  it before returning. Overwriting it aborts with `*** stack smashing
+  detected ***` instead of returning somewhere an attacker chose.
+  `--stack-protector basic|all|off` picks clang's `-fstack-protector`,
+  `-fstack-protector-all` or none. The standard library's own code is
+  built at the default level.
 - Each function and global gets a section of its own, and executables are
   linked with `--gc-sections`, so code nothing reaches from `main` is left
   out, including public functions of imported modules and the standard

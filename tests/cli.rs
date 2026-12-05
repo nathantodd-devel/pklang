@@ -253,6 +253,57 @@ fn executables_leave_out_unused_code() {
     }
 }
 
+/// Writing past a local array is caught when the function returns, unless
+/// stack protection is off.
+#[test]
+#[cfg(target_os = "linux")]
+fn stack_canaries_catch_overflows() {
+    if !have_clang() {
+        return;
+    }
+    let source = write_program(
+        "smash.pk",
+        "import std::mem::memset;\n\
+         fn fill(count: usize) -> s32 {\n    let buffer: u8[16]{0};\n    memset(buffer, 65, count);\n    \
+         buffer[15] as s32\n}\n\
+         fn add(a: s32, b: s32) -> s32 { a + b }\n\
+         fn main(argc: s32) -> s32 {\n    add(fill(16), fill(64 * argc as usize))\n}\n",
+    );
+    for level in ["-O0", "-O2"] {
+        let output = pkrun(&[level, &source]);
+        assert!(
+            stderr(&output).contains("stack smashing detected"),
+            "{level}: {}",
+            stderr(&output)
+        );
+        assert!(!output.status.success());
+    }
+
+    // `strong` protects functions with arrays, `all` every one, and `off`
+    // none. Every function has the attribute; code generation decides.
+    let protected = |level: &str| {
+        let output = pkemit(&["asm", "--stack-protector", level, &source]);
+        assert!(output.status.success(), "{}", stderr(&output));
+        let text = stdout(&output);
+        ["4fill", "3add"].map(|name| {
+            // From the function's label, like `_P5smash4fillFm:`, to the
+            // end of its body
+            let mut lines = text.lines().skip_while(|line| {
+                !line
+                    .split_once(':')
+                    .is_some_and(|(label, _)| label.starts_with("_P") && label.contains(name))
+            });
+            assert!(lines.next().is_some(), "no {name} in {text}");
+            lines
+                .take_while(|line| !line.starts_with(".Lfunc_end"))
+                .any(|line| line.contains("__stack_chk_fail"))
+        })
+    };
+    assert_eq!(protected("strong"), [true, false]);
+    assert_eq!(protected("all"), [true, true]);
+    assert_eq!(protected("off"), [false, false]);
+}
+
 #[test]
 fn timings_only_with_time() {
     assert_eq!(stderr(&pkemit(&["tokens", "examples/basic.pk"])), "");

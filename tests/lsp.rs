@@ -359,6 +359,67 @@ fn completions() {
     assert!(!has("radius", CompletionKind::Variable));
 }
 
+#[test]
+fn completions_import_the_standard_library() {
+    let source = "import std::io::printf;\nimport std::str::*;\n\n\
+                  fn puts() {}\n\nfn main() -> s32 {\n    pri\n    0\n}\n";
+    let analysis = analyze(source, None);
+    let (line, column) = find(source, "    pri", "pri");
+    let completions = analysis.completions(line, column + 3);
+    let import = |label: &str| {
+        let matching: Vec<_> = completions.iter().filter(|c| c.label == label).collect();
+        assert_eq!(matching.len(), 1, "{label}: {matching:?}");
+        matching[0].import.clone()
+    };
+
+    // Imported by name, or with `*`: offered as they are
+    assert_eq!(import("printf"), None);
+    assert_eq!(import("strlen"), None);
+    // Not imported yet: choosing it imports it
+    assert_eq!(import("malloc"), Some("std::mem::malloc".to_owned()));
+    assert_eq!(import("stderr"), Some("std::io::stderr".to_owned()));
+    // The file's own `puts` wins over `std::io::puts`
+    assert_eq!(import("puts"), None);
+
+    // After the last `import`, or at the top without one
+    assert_eq!(
+        analysis.import_edit("std::mem::malloc"),
+        (2, "import std::mem::malloc;\n".to_owned())
+    );
+    let bare = analyze("fn main() -> s32 {\n    0\n}\n", None);
+    assert_eq!(bare.import_edit("std::io::puts").0, 0);
+}
+
+#[test]
+fn completing_an_unimported_function_adds_its_import() {
+    let mut client = Client::start(json!({}));
+    let text = "import std::io::printf;\n\nfn main() -> s32 {\n    mall\n    0\n}\n";
+    client.notify(
+        "textDocument/didOpen",
+        json!({ "textDocument": { "uri": URI, "languageId": "pklang", "version": 1, "text": text } }),
+    );
+    client.receive();
+
+    let items = client.request(
+        "textDocument/completion",
+        json!({ "textDocument": { "uri": URI }, "position": { "line": 3, "character": 8 } }),
+    );
+    let items = items.as_array().unwrap();
+    let malloc = items.iter().find(|item| item["label"] == "malloc").unwrap();
+    assert_eq!(malloc["labelDetails"]["description"], "import std::mem::malloc");
+    assert_eq!(
+        malloc["additionalTextEdits"],
+        json!([{
+            "range": { "start": { "line": 1, "character": 0 }, "end": { "line": 1, "character": 0 } },
+            "newText": "import std::mem::malloc;\n"
+        }])
+    );
+    let printf = items.iter().find(|item| item["label"] == "printf").unwrap();
+    assert!(printf.get("additionalTextEdits").is_none());
+
+    client.finish();
+}
+
 // -----------------------------------------------------------------------------
 // The protocol
 // -----------------------------------------------------------------------------
