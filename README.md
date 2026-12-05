@@ -2,6 +2,8 @@
 
 A small, C-like systems language with explicitly sized integer/float types —
 and the Rust compiler that turns it into native executables through LLVM.
+It aims to stay close to C, so it will never have generics (see
+[Roadmap](#roadmap)).
 
 > **Status: early work-in-progress.** The whole pipeline works: lexing,
 > parsing, type checking and LLVM IR generation, and every example compiles
@@ -51,6 +53,8 @@ Numeric literals carry explicit size/base information: `2u32`, `0x44`,
 [`examples/basic.pk`](examples/basic.pk),
 [`examples/structs.pk`](examples/structs.pk),
 [`examples/iterators.pk`](examples/iterators.pk),
+[`examples/reflect.pk`](examples/reflect.pk),
+[`examples/fib.pk`](examples/fib.pk),
 [`examples/modules`](examples/modules) (a program split across files) and
 [`examples/errors.pk`](examples/errors.pk) (a catalog of intentionally
 invalid literals, used to exercise the tokenizer's error reporting).
@@ -1038,7 +1042,6 @@ arguments it demangles every symbol in its input, so
   dividing by zero, are undefined.
 - Layout assumes x86-64. Structs and arrays are passed by value between
   pklang functions, which isn't the C ABI.
-- No debug info.
 
 ## Project layout
 
@@ -1052,11 +1055,14 @@ src/
   checker/     Checker: mod.rs (names, types and assignment checks),
                types.rs (types and conversion rules),
                imports.rs (copying in what other files export),
+               constant.rs (constant expressions and running const fns),
+               conditional.rs (#if, -D defines, os and arch),
                builtins.rs (built-in types and modules), errors.rs
   codegen/     Code generation: ir.rs (backend-neutral IR), lower/ (lowering:
                expressions, control flow, switch patterns, generators,
-               reflect.rs for type information),
+               reflect.rs for type information, debug.rs for -g),
                text.rs (.ll backend), inkwell.rs (LLVM API backend),
+               debug.rs and dwarf.rs (debug info),
                mangle.rs (symbol names), layout.rs (sizes and alignment),
                driver.rs (builds objects, runs the linker)
   lsp/         Language server: mod.rs (protocol), analysis.rs (diagnostics,
@@ -1068,6 +1074,8 @@ src/
   lib.rs       Library root
   cli.rs       What the command-line tools share
   bin/         The tools: pkcc, pkld, pkrun, pklint, pkemit, pkfilt, pklsp
+std/           The standard library, in pklang; extra/ holds the optional
+               libraries chosen with --use
 editors/       Editor support: tree-sitter-pklang/ (grammar and queries),
                zed/, vscode/, neovim/, helix/
 examples/      Sample .pk source files, with expected output in .out files
@@ -1084,6 +1092,17 @@ tests/         Integration tests (tokenizer.rs, parser.rs, checker.rs,
 - [x] Code generation (LLVM IR)
 - [x] Language server and editor support
 - [x] Modules: importing other files, separate compilation
+- [x] Reflection, generators and function pointers
+- [x] Debug info
+- [x] Compile time: constant expressions, `static_assert`, `#if` and `const fn`
+- [ ] `defer`: run a statement when the enclosing block exits, by any path
+  (`let f = fopen(path, "r"); defer fclose(f);`)
+
+**Not planned: generics.** pklang will not get generics, templates or any
+other form of type parameters. It stays C-like: code that works on many types
+takes a `*void` and a size, as C's `memcpy` and `qsort` do, or a `*any` and
+checks its [type information](#reflection), with function pointers for the
+operations that differ.
 
 ## License
 
